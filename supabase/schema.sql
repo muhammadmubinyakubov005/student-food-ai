@@ -1,0 +1,8 @@
+-- Student Food AI — Database Schema Entry Point
+--
+-- The database schema is split into clean, ordered migrations under:
+--   supabase/migrations/001_core_schema.sql   (7 enums, 16 tables, view, audit trigger, indexes)
+--   supabase/migrations/002_rls_security.sql  (RLS enabled on all 16 tables + least-privilege policies)
+--   supabase/migrations/003_seed_pilot.sql    (Idempotent pilot seed data)
+--
+-- Run them in order (001 -> 002 -> 003) via Supabase SQL Editor or CLI.

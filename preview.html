@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Student Food AI — Interactive Live Prototype (Twilio Voice AI Hackathon)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body {
+      background:
+        radial-gradient(circle at top right, rgba(16, 185, 129, 0.14), transparent 36%),
+        radial-gradient(circle at bottom left, rgba(56, 189, 248, 0.12), transparent 34%),
+        #020617;
+      color: #f1f5f9;
+      font-family: Inter, system-ui, -apple-system, sans-serif;
+    }
+    .glass { background: rgba(15, 23, 42, 0.78); backdrop-filter: blur(12px); }
+    .pulse-dot { animation: pulse 1.6s infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+  </style>
+</head>
+<body class="min-h-screen">
+  <div id="toast" class="fixed bottom-5 right-5 z-50 hidden rounded-xl border border-emerald-400/40 bg-slate-900/95 px-4 py-3 text-sm font-medium text-emerald-300 shadow-2xl"></div>
+
+  <main class="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+    <!-- Top Header -->
+    <header class="glass mb-6 flex flex-col gap-4 rounded-2xl border border-slate-800 p-5 md:flex-row md:items-center md:justify-between">
+      <div>
+        <div class="mb-1 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-400">
+          <span class="pulse-dot inline-block h-2 w-2 rounded-full bg-emerald-400"></span>
+          Twilio Voice AI Hackathon · 3-Sided Campus Economy Prototype
+        </div>
+        <h1 class="text-2xl font-bold tracking-tight text-white sm:text-3xl">Student Food AI</h1>
+        <p class="mt-1 text-sm text-slate-400">
+          Verified Students Only · 20-sec Voice AI Restaurant Listings · Student Runner Batch Delivery
+        </p>
+      </div>
+      <nav id="tabs" class="flex flex-wrap gap-2">
+        <button data-tab="student" class="tab-btn rounded-xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950">Student</button>
+        <button data-tab="restaurant" class="tab-btn rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-200">Restaurant</button>
+        <button data-tab="courier" class="tab-btn rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-200">Campus Runner</button>
+        <button data-tab="admin" class="tab-btn rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-200">Admin &amp; Impact</button>
+      </nav>
+    </header>
+
+    <!-- Live Voice AI Sandbox -->
+    <section class="glass mb-6 rounded-2xl border border-emerald-500/30 p-5">
+      <div class="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-base font-semibold text-white">Live Voice AI Sandbox (Twilio ConversationRelay + Gemini Helium)</h2>
+          <p class="text-xs text-slate-400">Click the mic to speak (Web Speech API) or press Run — watch the marketplace update in real time.</p>
+        </div>
+        <div id="voiceRoles" class="flex flex-wrap gap-1.5">
+          <button data-role="restaurant" class="role-btn rounded-lg bg-emerald-500 px-2.5 py-1 text-xs font-semibold text-slate-950">Restaurant</button>
+          <button data-role="student" class="role-btn rounded-lg bg-slate-800 px-2.5 py-1 text-xs text-slate-300">Student</button>
+          <button data-role="courier" class="role-btn rounded-lg bg-slate-800 px-2.5 py-1 text-xs text-slate-300">Courier</button>
+          <button data-role="safety_check" class="role-btn rounded-lg bg-slate-800 px-2.5 py-1 text-xs text-slate-300">Safety Check</button>
+        </div>
+      </div>
+
+      <div class="grid gap-4 lg:grid-cols-3">
+        <div class="lg:col-span-2">
+          <div class="flex flex-wrap gap-2">
+            <input id="voiceInput" class="min-w-[220px] flex-1 rounded-xl border border-slate-700 bg-slate-950/80 px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none" value="We have 12 portions of hot Samarkand plov left, halal, closing in 50 minutes." />
+            <button id="micBtn" class="rounded-xl border border-sky-500/40 bg-sky-500/15 px-3.5 py-2.5 text-sm font-semibold text-sky-300 hover:bg-sky-500/25">Mic</button>
+            <button id="runVoiceBtn" class="rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400">Run Voice AI</button>
+          </div>
+          <div id="transcript" class="mt-3 max-h-40 space-y-1.5 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/75 p-3 text-xs">
+            <div class="text-emerald-300"><span class="font-semibold uppercase">ai:</span> Twilio ConversationRelay simulator ready (model: gemini-helium). Try publishing leftover plov, searching by budget, or accepting a dorm delivery batch!</div>
+          </div>
+        </div>
+
+        <div class="flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-950/75 p-4">
+          <div>
+            <div class="text-xs font-semibold text-emerald-400">Dynamic Decay Pricing Simulator</div>
+            <p class="mt-1 text-xs text-slate-400">P(t) = P_min + (P_0 − P_min)·(t/T)^0.85·(1 − 0.25·Q/Q_0)</p>
+          </div>
+          <div class="mt-4">
+            <div class="mb-1 flex justify-between text-xs text-slate-300">
+              <span>Now</span>
+              <span id="timeLabel" class="font-semibold text-emerald-400">+0 min</span>
+              <span>+90 min</span>
+            </div>
+            <input id="timeSlider" type="range" min="0" max="90" step="5" value="0" class="w-full accent-emerald-500" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Dynamic Main View -->
+    <section id="viewRoot"></section>
+  </main>
+
+  <script>
+    const state = {
+      activeTab: "student",
+      voiceRole: "restaurant",
+      timeShiftMin: 0,
+      ownContainer: true,
+      restaurants: [
+        { id: "rest-1", name: "Central Choyxona", category: "Choyxona", zone: "Main Campus", walkMin: 5, freshness: 99.1, strikes: 0, commission: 10, recovered: 648.5 },
+        { id: "rest-2", name: "Campus Bakery & Pastry", category: "Bakery", zone: "North Gate", walkMin: 7, freshness: 98.4, strikes: 0, commission: 10, recovered: 412.0 },
+        { id: "rest-3", name: "Dorm Cafe Express", category: "Cafe", zone: "Dorm #3", walkMin: 3, freshness: 95.8, strikes: 0, commission: 12, recovered: 295.4 },
+      ],
+      batches: [
+        { id: "b1", restaurantId: "rest-1", restaurantName: "Central Choyxona", title: "Evening Samarkand Plov + Achichuk", storage: "hot", allergens: ["halal"], cookedAt: "19:30", expiresAt: "23:00", minutesLeft: 90, totalWindow: 150, orig: 4.5, min: 1.35, initQty: 12, remQty: 9, walkMin: 5, freshness: 99.1 },
+        { id: "b2", restaurantId: "rest-1", restaurantName: "Central Choyxona", title: "Tandoor Beef Samsa (Pair)", storage: "bakery", allergens: ["halal", "gluten"], cookedAt: "20:00", expiresAt: "23:30", minutesLeft: 75, totalWindow: 150, orig: 2.8, min: 0.9, initQty: 10, remQty: 6, walkMin: 5, freshness: 99.1 },
+        { id: "b3", restaurantId: "rest-2", restaurantName: "Campus Bakery & Pastry", title: "Student Mystery Bakery Box", storage: "bakery", allergens: ["gluten", "dairy"], cookedAt: "19:00", expiresAt: "00:30", minutesLeft: 55, totalWindow: 120, orig: 5.0, min: 1.5, initQty: 8, remQty: 5, walkMin: 7, freshness: 98.4 },
+        { id: "b4", restaurantId: "rest-3", restaurantName: "Dorm Cafe Express", title: "Hot Hand-Pulled Lagman Bowl", storage: "hot", allergens: ["halal", "gluten"], cookedAt: "20:15", expiresAt: "22:45", minutesLeft: 26, totalWindow: 120, orig: 4.0, min: 1.2, initQty: 7, remQty: 4, walkMin: 3, freshness: 95.8 },
+      ],
+      courier: {
+        name: "Madina Aliyeva",
+        studentId: "TSUE-2027-0889",
+        online: true,
+        tier: 2,
+        maxBatch: 4,
+        completed: 24,
+        reserve: 4.0,
+        earnings: 68.4,
+        suspendedUntil: null,
+        unpaidDebt: 0,
+      },
+      orders: [
+        { id: "o1", code: "SF-101", batchId: "b1", title: "Evening Samarkand Plov + Achichuk", restaurant: "Central Choyxona", dorm: "Dorm #3, Room 308", mode: "student_delivery", unitPrice: 1.95, ecoDisc: 0, total: 2.4, qr: "QR-CHOY-101", pin: "4829", status: "courier_assigned", escrow: "held" },
+      ],
+      disputes: [
+        { id: "d1", code: "SF-099", target: "restaurant", category: "food_quality", desc: "Anti-collusion alert: 4 new accounts from the same IP submitted 1-star ratings; 7 independent buyers marked Fresh.", weight: 0.1, collusion: true, yes: 7, no: 1, appeal: "under_review" },
+      ],
+      impact: { meals: 312, foodKg: 146.4, co2Kg: 368.9, savedUsd: 824.5, recoveredUsd: 1355.9, courierUsd: 214.8 },
+    };
+
+    function dynamicPrice(b) {
+      const left = Math.max(0, b.minutesLeft - state.timeShiftMin);
+      const tRatio = Math.max(0, Math.min(1, left / Math.max(1, b.totalWindow)));
+      const qRatio = b.initQty > 0 ? Math.max(0, Math.min(1, b.remQty / b.initQty)) : 0;
+      const raw = b.min + (b.orig - b.min) * Math.pow(tRatio, 0.85) * (1 - 0.25 * qRatio);
+      const price = Math.round(Math.max(b.min, Math.min(b.orig, raw)) * 100) / 100;
+      const disc = Math.round(((b.orig - price) / b.orig) * 100);
+      const tier = disc >= 62 || left <= 30 ? "Flash Clearance" : disc >= 45 || left <= 65 ? "Evening Drop" : "Early Rescue";
+      return { price, disc, tier, left };
+    }
+
+    function isCourierUnlocked() {
+      const debtClear = state.courier.unpaidDebt <= 0;
+      const expired = !state.courier.suspendedUntil || Date.now() >= new Date(state.courier.suspendedUntil).getTime();
+      return debtClear && expired;
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.remove("hidden");
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => el.classList.add("hidden"), 4000);
+    }
+
+    function appendLog(speaker, text) {
+      const t = document.getElementById("transcript");
+      const cls = speaker === "tool" ? "font-mono text-amber-300" : speaker === "caller" ? "text-sky-300" : "text-emerald-300";
+      const row = document.createElement("div");
+      row.className = cls;
+      row.innerHTML = `<span class="font-semibold uppercase">${speaker}:</span> ${text}`;
+      t.appendChild(row);
+      t.scrollTop = t.scrollHeight;
+    }
+
+    function reserve(batchId, mode) {
+      const b = state.batches.find((x) => x.id === batchId);
+      if (!b || b.remQty <= 0) return;
+      const dp = dynamicPrice(b);
+      b.remQty -= 1;
+      const ecoDisc = mode === "self_pickup" && state.ownContainer ? Math.round(dp.price * 0.05 * 100) / 100 : 0;
+      const fee = mode === "student_delivery" ? 0.45 : 0;
+      const pin = String(1000 + Math.floor(Math.random() * 9000));
+      const code = "SF-" + (100 + state.orders.length + 1);
+      state.orders.unshift({
+        id: "o-" + Date.now(),
+        code,
+        batchId: b.id,
+        title: b.title,
+        restaurant: b.restaurantName,
+        dorm: "Dorm #3, Room 308",
+        mode,
+        unitPrice: dp.price,
+        ecoDisc,
+        total: Math.round((dp.price - ecoDisc + fee) * 100) / 100,
+        qr: "QR-" + code,
+        pin,
+        status: mode === "student_delivery" ? "courier_assigned" : "reserved",
+        escrow: "held",
+      });
+      showToast(`Order ${code} reserved in Escrow! Delivery PIN: ${pin}`);
+      render();
+    }
+
+    function scanQr(orderId) {
+      const o = state.orders.find((x) => x.id === orderId);
+      if (!o) return;
+      o.status = "picked_up";
+      showToast(`Handshake #1 complete: Courier scanned ${o.qr}`);
+      render();
+    }
+
+    function verifyPin(orderId) {
+      const o = state.orders.find((x) => x.id === orderId);
+      if (!o) return;
+      const input = document.getElementById("pin-" + orderId);
+      if (!input || input.value.trim() !== o.pin) {
+        showToast("PIN mismatch! Golden Rule: never hand over food without matching 4-digit PIN.");
+        return;
+      }
+      o.status = "delivered";
+      o.escrow = "released";
+      const b = state.batches.find((x) => x.id === o.batchId);
+      const saved = Math.max(0, (b ? b.orig : o.unitPrice * 2) - o.unitPrice) + o.ecoDisc;
+      const payout = o.mode === "student_delivery" ? 1.3 : 0;
+      state.impact.meals += 1;
+      state.impact.foodKg = Math.round((state.impact.foodKg + 0.45) * 100) / 100;
+      state.impact.co2Kg = Math.round((state.impact.co2Kg + 1.15) * 100) / 100;
+      state.impact.savedUsd = Math.round((state.impact.savedUsd + saved) * 100) / 100;
+      state.impact.recoveredUsd = Math.round((state.impact.recoveredUsd + o.unitPrice * 0.88) * 100) / 100;
+      state.impact.courierUsd = Math.round((state.impact.courierUsd + payout) * 100) / 100;
+      if (payout > 0) {
+        state.courier.earnings = Math.round((state.courier.earnings + payout) * 100) / 100;
+        state.courier.completed += 1;
+      }
+      showToast(`Handshake #2 complete! Escrow released for ${o.code}.`);
+      render();
+    }
+
+    function flagPinIssue(orderId) {
+      const o = state.orders.find((x) => x.id === orderId);
+      if (!o) return;
+      o.status = "disputed";
+      o.escrow = "disputed_hold";
+      state.disputes.unshift({
+        id: "d-" + Date.now(),
+        code: o.code,
+        target: "student",
+        category: "missing_pin",
+        desc: "Courier logged GPS + arrival photo; buyer refused PIN. 30-sec Twilio Voice AI verification call triggered.",
+        weight: 1.0,
+        collusion: false,
+        yes: 0,
+        no: 0,
+        appeal: "none",
+      });
+      showToast(`30s Twilio safety call triggered for ${o.code}.`);
+      render();
+    }
+
+    function simulatePenaltyDemo() {
+      const sixMonths = new Date(Date.now() + 180 * 86400 * 1000).toISOString();
+      state.courier.suspendedUntil = sixMonths;
+      state.courier.unpaidDebt = 4.5;
+      state.courier.online = false;
+      showToast("Simulated breach: 6-month suspension + $4.50 debt applied (BOTH required to unlock).");
+      render();
+    }
+
+    function payDebtDemo() {
+      state.courier.unpaidDebt = 0;
+      showToast(isCourierUnlocked() ? "Debt cleared & suspension expired: Account unlocked!" : "Debt paid ($0.00), but account remains locked until 6-month suspension expires.");
+      render();
+    }
+
+    function resetDemoLock() {
+      state.courier.suspendedUntil = null;
+      state.courier.unpaidDebt = 0;
+      state.courier.online = true;
+      showToast("Demo account restored to active state.");
+      render();
+    }
+
+    function runVoice() {
+      const prompt = document.getElementById("voiceInput").value.trim();
+      if (!prompt) return;
+      appendLog("caller", prompt);
+      const lower = prompt.toLowerCase();
+      if (state.voiceRole === "restaurant") {
+        const m = prompt.match(/(\d+)/);
+        const qty = m ? Number(m[1]) : 8;
+        const dish = lower.includes("samsa") ? "Tandoor Samsa Combo" : lower.includes("manti") ? "Steamed Beef Manti" : lower.includes("bakery") ? "Mystery Bakery Box" : "Evening Samarkand Plov";
+        const nb = {
+          id: "b-" + Date.now(),
+          restaurantId: "rest-1",
+          restaurantName: "Central Choyxona",
+          title: dish,
+          storage: lower.includes("bakery") || lower.includes("samsa") ? "bakery" : "hot",
+          allergens: lower.includes("bakery") ? ["gluten", "dairy"] : ["halal"],
+          cookedAt: "20:20",
+          expiresAt: "23:10",
+          minutesLeft: 50,
+          totalWindow: 120,
+          orig: lower.includes("samsa") ? 2.8 : 4.4,
+          min: 1.25,
+          initQty: qty,
+          remQty: qty,
+          walkMin: 5,
+          freshness: 99.1,
+        };
+        state.batches.unshift(nb);
+        const dp = dynamicPrice(nb);
+        appendLog("tool", `publish_surplus_batch(title='${dish}', qty=${qty}, storage='${nb.storage}')`);
+        appendLog("ai", `Published ${qty} portions of ${dish} at $${dp.price.toFixed(2)} (${dp.disc}% off, floor $${nb.min.toFixed(2)}). Live for verified students!`);
+      } else if (state.voiceRole === "student") {
+        const best = state.batches.map((b) => ({ b, dp: dynamicPrice(b) })).sort((a, b) => a.dp.price - b.dp.price)[0];
+        appendLog("tool", "search_student_meals(max_budget=2.50)");
+        appendLog("ai", best ? `Top match: ${best.b.title} at ${best.b.restaurantName} for $${best.dp.price.toFixed(2)} (${best.dp.disc}% off, ${best.b.walkMin} min walk).` : "No surplus meals available right now.");
+      } else if (state.voiceRole === "courier") {
+        const o = state.orders.find((x) => x.status !== "delivered") || state.orders[0];
+        appendLog("tool", `accept_courier_batch(order='${o.code}')`);
+        appendLog("ai", `Assigned ${o.code}! Step 1: scan pickup QR ${o.qr} at ${o.restaurant}. Step 2: verify buyer's 4-digit PIN BEFORE handing over food.`);
+      } else {
+        const o = state.orders[0];
+        flagPinIssue(o.id);
+        appendLog("tool", `escalate_dispute_or_delay(order='${o.code}')`);
+        appendLog("ai", `Safety escalation logged for ${o.code}. Escrow frozen while Twilio places a 30-second verification call to the buyer.`);
+      }
+      render();
+    }
+
+    function render() {
+      document.querySelectorAll(".tab-btn").forEach((btn) => {
+        const active = btn.dataset.tab === state.activeTab;
+        btn.className = active
+          ? "tab-btn rounded-xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950"
+          : "tab-btn rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-sm font-medium text-slate-200 hover:bg-slate-700";
+      });
+
+      const root = document.getElementById("viewRoot");
+      if (state.activeTab === "student") {
+        root.innerHTML = `
+          <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-xl font-bold text-white">Verified Student Surplus Drops</h2>
+              <p class="text-xs text-slate-400">3rd-degree price discrimination protects daytime restaurant pricing while unlocking 50–70% discounts.</p>
+            </div>
+            <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-300">
+              <input type="checkbox" ${state.ownContainer ? "checked" : ""} onchange="state.ownContainer=this.checked;render()" class="accent-emerald-500" />
+              Bring Own Container (-5% Eco Bonus on Self-Pickup)
+            </label>
+          </div>
+          <div class="grid gap-4 md:grid-cols-2">
+            ${state.batches.map((b) => {
+              const dp = dynamicPrice(b);
+              return `
+                <div class="glass flex flex-col justify-between rounded-2xl border border-slate-800 p-5">
+                  <div>
+                    <div class="flex items-start justify-between gap-2">
+                      <div>
+                        <span class="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-400">${dp.disc}% OFF · ${dp.tier}</span>
+                        <h3 class="mt-2 text-lg font-semibold text-white">${b.title}</h3>
+                        <p class="text-xs text-slate-400">${b.restaurantName} · ${b.walkMin} min walk · Freshness ${b.freshness}%</p>
+                      </div>
+                      <div class="text-right">
+                        <div class="text-2xl font-bold text-emerald-400">$${dp.price.toFixed(2)}</div>
+                        <div class="text-xs text-slate-500 line-through">$${b.orig.toFixed(2)}</div>
+                      </div>
+                    </div>
+                    <div class="mt-3 flex flex-wrap gap-1.5 text-xs">
+                      <span class="rounded-lg bg-slate-800 px-2 py-1 text-amber-300">${dp.left}m left</span>
+                      <span class="rounded-lg bg-slate-800 px-2 py-1 text-slate-300">Cooked ${b.cookedAt} · Exp ${b.expiresAt}</span>
+                      <span class="rounded-lg bg-slate-800 px-2 py-1 capitalize text-slate-300">Storage: ${b.storage}</span>
+                      <span class="rounded-lg bg-slate-800 px-2 py-1 text-sky-300">${b.allergens.join(", ")}</span>
+                    </div>
+                  </div>
+                  <div class="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-4">
+                    <span class="text-xs text-slate-300">${b.remQty} / ${b.initQty} left · Floor $${b.min.toFixed(2)}</span>
+                    <div class="flex gap-2">
+                      <button ${b.remQty <= 0 ? "disabled" : ""} onclick="reserve('${b.id}','self_pickup')" class="rounded-xl bg-emerald-500 px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-40">
+                        Self-Pickup ${state.ownContainer ? "(-5%)" : "($0 fee)"}
+                      </button>
+                      <button ${b.remQty <= 0 || !state.courier.online ? "disabled" : ""} onclick="reserve('${b.id}','student_delivery')" class="rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 disabled:opacity-40">
+                        Student Delivery (+$0.45)
+                      </button>
+                    </div>
+                  </div>
+                </div>`;
+            }).join("")}
+          </div>`;
+      } else if (state.activeTab === "restaurant") {
+        root.innerHTML = `
+          <div class="grid gap-4 md:grid-cols-3">
+            ${state.restaurants.map((r) => `
+              <div class="glass rounded-2xl border border-slate-800 p-5">
+                <div class="flex items-start justify-between">
+                  <div>
+                    <h3 class="text-lg font-semibold text-white">${r.name}</h3>
+                    <p class="text-xs text-slate-400">${r.category} · ${r.zone}</p>
+                  </div>
+                  <span class="rounded-full bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold text-emerald-400">${r.freshness}% Fresh</span>
+                </div>
+                <div class="mt-4 space-y-2 text-sm">
+                  <div class="flex justify-between"><span class="text-slate-400">Sunk-Cost Recovered</span><span class="font-semibold text-emerald-400">$${r.recovered.toFixed(2)}</span></div>
+                  <div class="flex justify-between"><span class="text-slate-400">Commission</span><span>${r.commission}%</span></div>
+                  <div class="flex justify-between"><span class="text-slate-400">12-Mo Red Strikes</span><span>${r.strikes}</span></div>
+                  <div class="flex justify-between"><span class="text-slate-400">Settlement</span><span>24h Hold / Sunday Payout</span></div>
+                </div>
+              </div>`).join("")}
+          </div>`;
+      } else if (state.activeTab === "courier") {
+        const unlocked = isCourierUnlocked();
+        root.innerHTML = `
+          <div class="glass mb-5 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-800 p-5">
+            <div>
+              <h2 class="text-xl font-bold text-white">${state.courier.name} · Campus Runner</h2>
+              <p class="text-xs text-slate-400">${state.courier.studentId} · Tier ${state.courier.tier} (Max ${state.courier.maxBatch} batch) · Completed: ${state.courier.completed} · Earned: $${state.courier.earnings.toFixed(2)}</p>
+              <div class="mt-2 flex flex-wrap gap-2 text-xs">
+                <span class="rounded-full px-2.5 py-0.5 font-semibold ${unlocked ? "bg-emerald-500/15 text-emerald-400" : "bg-rose-500/20 text-rose-300"}">
+                  ${unlocked ? "Active & Agreement Signed" : `LOCKED: until ${state.courier.suspendedUntil ? state.courier.suspendedUntil.slice(0,10) : "now"} AND Debt $${state.courier.unpaidDebt.toFixed(2)}`}
+                </span>
+                <button onclick="simulatePenaltyDemo()" class="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-rose-300">Test 6-mo + Debt Lock</button>
+                <button onclick="payDebtDemo()" class="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-amber-300">Pay Debt</button>
+                <button onclick="resetDemoLock()" class="rounded-lg border border-slate-600 bg-slate-800 px-2 py-0.5 text-slate-300">Reset</button>
+              </div>
+            </div>
+            <button onclick="if(!isCourierUnlocked()){showToast('Account locked: both 6-month timer and debt repayment required.');return;}state.courier.online=!state.courier.online;render()" class="rounded-xl px-5 py-2.5 text-sm font-semibold ${state.courier.online ? "bg-emerald-500 text-slate-950" : "bg-slate-800 text-slate-300"}">
+              ${state.courier.online ? "ONLINE (Accepting Batches)" : "OFFLINE"}
+            </button>
+          </div>
+          <div class="grid gap-4 md:grid-cols-2">
+            ${state.orders.map((o) => `
+              <div class="glass rounded-2xl border border-slate-800 p-5">
+                <div class="flex items-start justify-between">
+                  <div>
+                    <div class="text-xs font-semibold text-sky-400">${o.code} · ${o.status.toUpperCase()}</div>
+                    <h3 class="mt-1 text-base font-semibold text-white">${o.title}</h3>
+                    <p class="text-xs text-slate-400">${o.restaurant} → ${o.dorm}</p>
+                  </div>
+                  <div class="text-right text-xs">
+                    <div class="font-bold text-white">$${o.total.toFixed(2)}</div>
+                    <div class="text-amber-300">Escrow: ${o.escrow}</div>
+                  </div>
+                </div>
+                <div class="mt-3 rounded-xl border border-slate-800 bg-slate-950/75 p-3 text-xs">
+                  <div>Pickup QR: <strong>${o.qr}</strong></div>
+                  <div class="mt-1">Buyer Secret 4-digit PIN (demo view): <strong class="text-emerald-400">${o.pin}</strong></div>
+                </div>
+                ${o.status !== "delivered" && o.status !== "disputed" ? `
+                  <div class="mt-3 space-y-2">
+                    <button onclick="scanQr('${o.id}')" class="w-full rounded-xl border border-emerald-500/40 bg-emerald-500/15 py-2 text-xs font-semibold text-emerald-300">Handshake #1: Scan Pickup QR</button>
+                    <div class="flex gap-2">
+                      <input id="pin-${o.id}" placeholder="Enter 4-digit PIN FIRST" class="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white" />
+                      <button onclick="verifyPin('${o.id}')" class="rounded-xl bg-emerald-500 px-3 py-2 text-xs font-semibold text-slate-950">Handshake #2</button>
+                    </div>
+                    <button onclick="flagPinIssue('${o.id}')" class="w-full rounded-xl border border-rose-500/30 bg-rose-500/10 py-1.5 text-xs text-rose-300">Buyer Refused PIN → Trigger 30s AI Call</button>
+                  </div>` : ""}
+              </div>`).join("")}
+          </div>`;
+      } else {
+        root.innerHTML = `
+          <div class="mb-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            ${[
+              ["Meals Rescued", state.impact.meals, "text-emerald-400"],
+              ["Food Saved", state.impact.foodKg + " kg", "text-emerald-400"],
+              ["CO₂ Prevented", state.impact.co2Kg + " kg", "text-sky-400"],
+              ["Student Savings", "$" + state.impact.savedUsd.toFixed(2), "text-amber-300"],
+              ["Merchant Recovered", "$" + state.impact.recoveredUsd.toFixed(2), "text-emerald-300"],
+              ["Student Courier Income", "$" + state.impact.courierUsd.toFixed(2), "text-sky-300"],
+            ].map(([label, val, cls]) => `
+              <div class="glass rounded-2xl border border-slate-800 p-5">
+                <div class="text-2xl font-bold ${cls}">${val}</div>
+                <div class="mt-1 text-xs text-slate-400">${label}</div>
+              </div>`).join("")}
+          </div>
+          <div class="glass rounded-2xl border border-slate-800 p-5">
+            <h3 class="mb-3 text-base font-semibold text-white">Trust, Anti-Collusion &amp; Appeal Review Queue</h3>
+            <div class="space-y-3">
+              ${state.disputes.map((d) => `
+                <div class="rounded-xl border border-slate-800 bg-slate-950/75 p-4 text-xs">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="font-semibold text-white">${d.code} · Target: ${d.target} · ${d.category}</span>
+                    <span class="rounded-full px-2 py-0.5 font-semibold ${d.collusion ? "bg-amber-500/20 text-amber-300" : "bg-sky-500/20 text-sky-300"}">
+                      ${d.collusion ? "Collusion Cluster (0.1x Weight)" : "Human Review"}
+                    </span>
+                  </div>
+                  <p class="mt-1.5 text-slate-400">${d.desc}</p>
+                  <div class="mt-2 flex gap-4 text-slate-300">
+                    <span>Cross-Buyer Fresh: <strong>${d.yes}</strong></span>
+                    <span>Issue: <strong>${d.no}</strong></span>
+                    <span>Appeal: <strong>${d.appeal}</strong></span>
+                  </div>
+                </div>`).join("")}
+            </div>
+          </div>`;
+      }
+    }
+
+    document.querySelectorAll(".tab-btn").forEach((b) =>
+      b.addEventListener("click", () => { state.activeTab = b.dataset.tab; render(); })
+    );
+    document.querySelectorAll(".role-btn").forEach((b) =>
+      b.addEventListener("click", () => {
+        state.voiceRole = b.dataset.role;
+        document.querySelectorAll(".role-btn").forEach((x) => {
+          x.className = x.dataset.role === state.voiceRole
+            ? "role-btn rounded-lg bg-emerald-500 px-2.5 py-1 text-xs font-semibold text-slate-950"
+            : "role-btn rounded-lg bg-slate-800 px-2.5 py-1 text-xs text-slate-300";
+        });
+        const prompts = {
+          restaurant: "We have 12 portions of hot Samarkand plov left, halal, closing in 50 minutes.",
+          student: "I have $2.50, what hot halal meal is closest to Dorm #3?",
+          courier: "Accept the batch order for Dorm #3",
+          safety_check: "Buyer is not opening door or giving PIN for SF-101",
+        };
+        document.getElementById("voiceInput").value = prompts[state.voiceRole];
+      })
+    );
+    document.getElementById("timeSlider").addEventListener("input", (e) => {
+      state.timeShiftMin = Number(e.target.value);
+      document.getElementById("timeLabel").textContent = "+" + state.timeShiftMin + " min";
+      render();
+    });
+    document.getElementById("runVoiceBtn").addEventListener("click", runVoice);
+    document.getElementById("micBtn").addEventListener("click", () => {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) { showToast("SpeechRecognition is supported in Chrome/Edge — or type your command."); return; }
+      const rec = new SR();
+      rec.lang = "en-US";
+      rec.onresult = (ev) => {
+        document.getElementById("voiceInput").value = ev.results[0][0].transcript;
+        runVoice();
+      };
+      rec.start();
+      showToast("Listening... speak now!");
+    });
+
+    render();
+  </script>
+</body>
+</html>

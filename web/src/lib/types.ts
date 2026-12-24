@@ -1,0 +1,109 @@
+export type RoleTab = "student" | "restaurant" | "courier" | "admin";
+export type VoiceRole = "restaurant" | "student" | "courier" | "safety_check";
+export type StorageType = "hot" | "chilled" | "bakery" | "ambient";
+
+export interface Restaurant {
+  id: string;
+  name: string;
+  category: string;
+  campusZone: string;
+  distanceKm: number;
+  walkMinutes: number;
+  freshnessScore: number;
+  redStrikes: number;
+  verifiedFresh: boolean;
+  commissionRate: number;
+  totalRecoveredUsd: number;
+}
+
+export interface FoodBatch {
+  id: string;
+  restaurantId: string;
+  restaurantName: string;
+  title: string;
+  storageType: StorageType;
+  allergens: string[];
+  cookedAt: string;
+  expiresAt: string;
+  minutesLeft: number;
+  totalWindowMinutes: number;
+  originalPrice: number;
+  minPrice: number;
+  initialQty: number;
+  remainingQty: number;
+  distanceKm: number;
+  walkMinutes: number;
+  freshnessScore: number;
+  verifiedFresh: boolean;
+  sourceChannel: "voice_ai" | "merchant_web";
+  status: "active" | "sold_out" | "expired" | "paused_safety";
+}
+
+export interface CourierProfile {
+  id: string;
+  name: string;
+  studentIdCode: string;
+  dormName: string;
+  isOnline: boolean;
+  transportMode: "walk" | "bike";
+  trustTier: number;
+  maxBatchSize: number;
+  completedDeliveries: number;
+  ratingAvg: number;
+  agreementAccepted: boolean;
+  rollingReserveUsd: number;
+  totalEarningsUsd: number;
+  suspendedUntil: string | null;
+  unpaidDebtUsd: number;
+}
+
+export interface OrderItem {
+  id: string;
+  orderCode: string;
+  batchId: string;
+  batchTitle: string;
+  restaurantName: string;
+  studentName: string;
+  studentDorm: string;
+  quantity: number;
+  fulfillmentMode: "self_pickup" | "student_delivery";
+  bringOwnContainer: boolean;
+  unitPriceUsd: number;
+  ecoDiscountUsd: number;
+  deliveryFeeUsd: number;
+  totalPaidUsd: number;
+  pickupQrCode: string;
+  deliveryPin: string;
+  courierName: string | null;
+  status: "reserved" | "batched_for_courier" | "courier_assigned" | "picked_up" | "delivered" | "disputed" | "refunded";
+  escrowStatus: "held" | "released" | "refunded" | "disputed_hold";
+  pinIssueFlagged: boolean;
+}
+
+export interface DisputeCase {
+  id: string;
+  orderCode: string;
+  targetRole: "student" | "restaurant" | "courier";
+  category: string;
+  description: string;
+  trustWeightUsed: number;
+  collusionFlag: boolean;
+  crossBuyerFreshYes: number;
+  crossBuyerFreshNo: number;
+  status: "open" | "investigating" | "upheld" | "dismissed";
+  appealState: "none" | "submitted" | "under_review" | "approved" | "rejected";
+}
+
+export interface VoiceTranscriptEntry {
+  speaker: "caller" | "ai" | "tool";
+  text: string;
+}
+
+export interface ImpactMetrics {
+  totalMealsRescued: number;
+  totalFoodKgRescued: number;
+  totalCo2KgPrevented: number;
+  totalStudentSavingsUsd: number;
+  totalRestaurantRecoveredUsd: number;
+  totalCourierEarningsUsd: number;
+}
