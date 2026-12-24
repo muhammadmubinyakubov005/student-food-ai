@@ -8,6 +8,7 @@ const MODEL_NAME = config.geminiModel;
 
 const VOICE_TOOLS = [
   {
+    type: "function" as const,
     name: "publish_surplus_batch",
     description: "Publish leftover fresh food from a restaurant/choyxona to verified students with mandatory food safety info.",
     parameters: {
@@ -24,6 +25,7 @@ const VOICE_TOOLS = [
     },
   },
   {
+    type: "function" as const,
     name: "search_student_meals",
     description: "Search active surplus meals for a verified student by max budget or keyword.",
     parameters: {
@@ -36,6 +38,7 @@ const VOICE_TOOLS = [
     },
   },
   {
+    type: "function" as const,
     name: "create_student_order",
     description: "Reserve a surplus meal for a student with Escrow hold and return pickup QR / 4-digit delivery PIN.",
     parameters: {
@@ -51,6 +54,7 @@ const VOICE_TOOLS = [
     },
   },
   {
+    type: "function" as const,
     name: "accept_courier_batch",
     description: "Assign an open dorm delivery batch order to the student courier speaking on the call.",
     parameters: {
@@ -62,6 +66,7 @@ const VOICE_TOOLS = [
     },
   },
   {
+    type: "function" as const,
     name: "verify_delivery_pin",
     description: "Verify the buyer's 4-digit delivery PIN to complete Handshake #2 and release Escrow.",
     parameters: {
@@ -74,6 +79,7 @@ const VOICE_TOOLS = [
     },
   },
   {
+    type: "function" as const,
     name: "escalate_dispute_or_delay",
     description: "Escalate a late courier delivery or missing buyer PIN to the safety review queue.",
     parameters: {
