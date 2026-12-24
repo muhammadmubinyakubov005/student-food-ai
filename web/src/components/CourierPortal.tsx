@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { CheckCircle2, Lock, QrCode } from "lucide-react";
+import { CheckCircle2, FileSignature, Lock, QrCode } from "lucide-react";
 import { CourierProfile, OrderItem } from "@/lib/types";
 import { isAccountUnlocked } from "@/lib/pricing";
 
@@ -9,6 +9,7 @@ interface CourierPortalProps {
   courier: CourierProfile;
   orders: OrderItem[];
   onToggleOnline: () => void;
+  onOpenPledge: () => void;
   onSimulateBreach: () => void;
   onPayDebt: () => void;
   onResetLock: () => void;
@@ -21,6 +22,7 @@ export function CourierPortal({
   courier,
   orders,
   onToggleOnline,
+  onOpenPledge,
   onSimulateBreach,
   onPayDebt,
   onResetLock,
@@ -42,7 +44,8 @@ export function CourierPortal({
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
             {unlocked ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-emerald-400">
-                <CheckCircle2 className="h-3.5 w-3.5" /> Active &amp; Digital Agreement Accepted
+                <CheckCircle2 className="h-3.5 w-3.5" />{" "}
+                {courier.agreementAccepted ? "Active & Agreement Signed" : "Agreement Pending"}
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2.5 py-0.5 text-rose-300">
@@ -54,6 +57,13 @@ export function CourierPortal({
             <span className="text-slate-400">Rolling reserve: ${courier.rollingReserveUsd.toFixed(2)}</span>
           </div>
           <div className="mt-2 flex flex-wrap gap-2 text-xs">
+            <button
+              type="button"
+              onClick={onOpenPledge}
+              className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-emerald-300"
+            >
+              <FileSignature className="h-3.5 w-3.5" /> Digital Pledge
+            </button>
             <button
               type="button"
               onClick={onSimulateBreach}

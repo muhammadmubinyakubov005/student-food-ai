@@ -1,51 +1,96 @@
 "use client";
 
-import { Bike, ShieldCheck, Sparkles, Store, Users } from "lucide-react";
+import { Bike, Database, GraduationCap, ShieldCheck, Sparkles, Store, Users } from "lucide-react";
+import { I18N, Lang } from "@/lib/i18n";
 import { RoleTab } from "@/lib/types";
 
 interface NavbarProps {
   activeTab: RoleTab;
+  lang: Lang;
+  dbConnected: boolean;
+  verifiedStudentName: string | null;
   onSelectTab: (tab: RoleTab) => void;
+  onToggleLang: () => void;
+  onOpenVerify: () => void;
 }
 
-const TABS: Array<{ id: RoleTab; label: string; icon: typeof Users }> = [
-  { id: "student", label: "Student", icon: Users },
-  { id: "restaurant", label: "Restaurant", icon: Store },
-  { id: "courier", label: "Campus Runner", icon: Bike },
-  { id: "admin", label: "Admin & Impact", icon: ShieldCheck },
-];
+export function Navbar({
+  activeTab,
+  lang,
+  dbConnected,
+  verifiedStudentName,
+  onSelectTab,
+  onToggleLang,
+  onOpenVerify,
+}: NavbarProps) {
+  const t = I18N[lang];
+  const tabs: Array<{ id: RoleTab; label: string; icon: typeof Users }> = [
+    { id: "student", label: t.tabs.student, icon: Users },
+    { id: "restaurant", label: t.tabs.restaurant, icon: Store },
+    { id: "courier", label: t.tabs.courier, icon: Bike },
+    { id: "admin", label: t.tabs.admin, icon: ShieldCheck },
+  ];
 
-export function Navbar({ activeTab, onSelectTab }: NavbarProps) {
   return (
-    <header className="mb-6 flex flex-col gap-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-5 backdrop-blur md:flex-row md:items-center md:justify-between">
-      <div>
-        <div className="mb-1 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-400">
-          <Sparkles className="h-3.5 w-3.5" /> Twilio Voice AI Hackathon · 3-Sided Campus Economy
+    <header className="mb-6 flex flex-col gap-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-5 backdrop-blur">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-400">
+          <Sparkles className="h-3.5 w-3.5" /> {t.badge}
         </div>
-        <h1 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
-          Student Food AI
-        </h1>
-        <p className="mt-1 text-sm text-slate-400">
-          Fresh evening surplus food for verified students · 20-sec Voice AI listing · Student Runner batch delivery
-        </p>
-      </div>
-      <nav className="flex flex-wrap gap-2" aria-label="Role selector">
-        {TABS.map(({ id, label, icon: Icon }) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => onSelectTab(id)}
-            className={`flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition ${
-              activeTab === id
-                ? "bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20"
-                : "border border-slate-700 bg-slate-800/70 text-slate-300 hover:bg-slate-800"
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-medium ${
+              dbConnected
+                ? "border border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+                : "border border-amber-500/30 bg-amber-500/10 text-amber-300"
             }`}
           >
-            <Icon className="h-4 w-4" />
-            {label}
+            <Database className="h-3 w-3" />
+            {dbConnected ? t.dbLive : t.dbDemo}
+          </span>
+          <button
+            type="button"
+            onClick={onOpenVerify}
+            className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 font-medium text-sky-300 hover:bg-sky-500/20"
+          >
+            <GraduationCap className="h-3.5 w-3.5" />
+            {verifiedStudentName ? `${t.verifiedStudent}` : t.verifyStudent}
           </button>
-        ))}
-      </nav>
+          <button
+            type="button"
+            onClick={onToggleLang}
+            className="rounded-full border border-slate-700 bg-slate-800 px-3 py-1 font-semibold text-slate-200 hover:bg-slate-700"
+          >
+            {lang === "en" ? "UZ" : "EN"}
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
+            Student Food AI
+          </h1>
+          <p className="mt-1 text-sm text-slate-400">{t.subtitle}</p>
+        </div>
+        <nav className="flex flex-wrap gap-2" aria-label="Role selector">
+          {tabs.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => onSelectTab(id)}
+              className={`flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition ${
+                activeTab === id
+                  ? "bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20"
+                  : "border border-slate-700 bg-slate-800/70 text-slate-300 hover:bg-slate-800"
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              {label}
+            </button>
+          ))}
+        </nav>
+      </div>
     </header>
   );
 }

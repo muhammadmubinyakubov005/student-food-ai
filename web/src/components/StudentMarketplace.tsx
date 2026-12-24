@@ -1,7 +1,9 @@
 "use client";
 
 import { Clock, Leaf } from "lucide-react";
+import { I18N, Lang } from "@/lib/i18n";
 import { FoodBatch } from "@/lib/types";
+import { PriceDecaySparkline } from "./PriceDecaySparkline";
 
 export interface PricedFoodBatch extends FoodBatch {
   effectiveMinLeft: number;
@@ -12,6 +14,7 @@ export interface PricedFoodBatch extends FoodBatch {
 
 interface StudentMarketplaceProps {
   batches: PricedFoodBatch[];
+  lang: Lang;
   ownContainer: boolean;
   courierOnline: boolean;
   onToggleContainer: (checked: boolean) => void;
@@ -20,19 +23,20 @@ interface StudentMarketplaceProps {
 
 export function StudentMarketplace({
   batches,
+  lang,
   ownContainer,
   courierOnline,
   onToggleContainer,
   onReserve,
 }: StudentMarketplaceProps) {
+  const t = I18N[lang];
+
   return (
     <section className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-bold text-white">Verified Student Surplus Drops</h2>
-          <p className="text-xs text-slate-400">
-            3rd-degree price discrimination protects restaurant daytime prices while unlocking 50–70% discounts for students.
-          </p>
+          <h2 className="text-xl font-bold text-white">{t.studentHeading}</h2>
+          <p className="text-xs text-slate-400">{t.studentSub}</p>
         </div>
         <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-300">
           <input
@@ -41,7 +45,7 @@ export function StudentMarketplace({
             onChange={(e) => onToggleContainer(e.target.checked)}
             className="accent-emerald-500"
           />
-          <Leaf className="h-4 w-4" /> Bring Own Container (-5% Eco Bonus on Self-Pickup)
+          <Leaf className="h-4 w-4" /> {t.ecoBonus}
         </label>
       </div>
 
@@ -72,19 +76,29 @@ export function StudentMarketplace({
                 </div>
               </div>
 
-              <div className="mt-3 flex flex-wrap gap-1.5 text-xs">
-                <span className="rounded-lg bg-slate-800 px-2 py-1 text-slate-300">
-                  <Clock className="mr-1 inline h-3 w-3 text-amber-400" /> {batch.effectiveMinLeft}m left
-                </span>
-                <span className="rounded-lg bg-slate-800 px-2 py-1 text-slate-300">
-                  Cooked {batch.cookedAt} · Exp {batch.expiresAt}
-                </span>
-                <span className="rounded-lg bg-slate-800 px-2 py-1 capitalize text-slate-300">
-                  Storage: {batch.storageType}
-                </span>
-                <span className="rounded-lg bg-slate-800 px-2 py-1 text-sky-300">
-                  {batch.allergens.join(", ")}
-                </span>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1.5 text-xs">
+                  <span className="rounded-lg bg-slate-800 px-2 py-1 text-slate-300">
+                    <Clock className="mr-1 inline h-3 w-3 text-amber-400" /> {batch.effectiveMinLeft}m left
+                  </span>
+                  <span className="rounded-lg bg-slate-800 px-2 py-1 text-slate-300">
+                    Cooked {batch.cookedAt} · Exp {batch.expiresAt}
+                  </span>
+                  <span className="rounded-lg bg-slate-800 px-2 py-1 capitalize text-slate-300">
+                    Storage: {batch.storageType}
+                  </span>
+                  <span className="rounded-lg bg-slate-800 px-2 py-1 text-sky-300">
+                    {batch.allergens.join(", ")}
+                  </span>
+                </div>
+                <PriceDecaySparkline
+                  originalPrice={batch.originalPrice}
+                  minPrice={batch.minPrice}
+                  totalWindowMinutes={batch.totalWindowMinutes}
+                  currentMinutesLeft={batch.effectiveMinLeft}
+                  initialQty={batch.initialQty}
+                  remainingQty={batch.remainingQty}
+                />
               </div>
             </div>
 
@@ -99,7 +113,7 @@ export function StudentMarketplace({
                   onClick={() => onReserve(batch.id, "self_pickup")}
                   className="rounded-xl bg-emerald-500 px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-40"
                 >
-                  Self-Pickup {ownContainer ? "(-5%)" : "($0 fee)"}
+                  {t.selfPickup} {ownContainer ? "(-5%)" : "($0 fee)"}
                 </button>
                 <button
                   type="button"
@@ -107,7 +121,7 @@ export function StudentMarketplace({
                   onClick={() => onReserve(batch.id, "student_delivery")}
                   className="rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 disabled:opacity-40"
                 >
-                  Student Delivery (+$0.45)
+                  {t.studentDelivery}
                 </button>
               </div>
             </div>

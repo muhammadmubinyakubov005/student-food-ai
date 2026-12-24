@@ -1,13 +1,16 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { AdminDashboard } from "@/components/AdminDashboard";
+import { CourierPledgeModal } from "@/components/CourierPledgeModal";
 import { CourierPortal } from "@/components/CourierPortal";
 import { Navbar } from "@/components/Navbar";
 import { RestaurantPortal } from "@/components/RestaurantPortal";
 import { StudentMarketplace } from "@/components/StudentMarketplace";
+import { StudentVerifyModal, VerifiedStudentInfo } from "@/components/StudentVerifyModal";
 import { VoiceSandbox } from "@/components/VoiceSandbox";
 import { simulateVoiceTurn } from "@/lib/api";
+import { Lang } from "@/lib/i18n";
 import {
   INITIAL_BATCHES,
   INITIAL_COURIER,
@@ -17,12 +20,14 @@ import {
   INITIAL_RESTAURANTS,
 } from "@/lib/mockData";
 import { calculateDynamicPrice, isAccountUnlocked } from "@/lib/pricing";
+import { fetchLiveCatalog, subscribeToLiveBatches } from "@/lib/supabase";
 import {
   CourierProfile,
   DisputeCase,
   FoodBatch,
   ImpactMetrics,
   OrderItem,
+  Restaurant,
   RoleTab,
   StorageType,
   VoiceRole,
@@ -38,6 +43,10 @@ const DEFAULT_PROMPTS: Record<VoiceRole, string> = {
 
 export default function StudentFoodAIApp() {
   const [activeTab, setActiveTab] = useState<RoleTab>("student");
+  const [lang, setLang] = useState<Lang>("en");
+  const [dbConnected, setDbConnected] = useState<boolean>(false);
+
+  const [restaurants, setRestaurants] = useState<Restaurant[]>(INITIAL_RESTAURANTS);
   const [batches, setBatches] = useState<FoodBatch[]>(INITIAL_BATCHES);
   const [orders, setOrders] = useState<OrderItem[]>(INITIAL_ORDERS);
   const [courier, setCourier] = useState<CourierProfile>(INITIAL_COURIER);
@@ -46,6 +55,16 @@ export default function StudentFoodAIApp() {
   const [timeShiftMin, setTimeShiftMin] = useState<number>(0);
   const [ownContainer, setOwnContainer] = useState<boolean>(true);
   const [toast, setToast] = useState<string | null>(null);
+
+  const [verifyOpen, setVerifyOpen] = useState<boolean>(false);
+  const [pledgeOpen, setPledgeOpen] = useState<boolean>(false);
+  const [verifiedStudent, setVerifiedStudent] = useState<VerifiedStudentInfo | null>({
+    fullName: "Azizbek Tursunov",
+    university: "Tashkent State University of Economics",
+    universityEmail: "aziz@student.edu",
+    studentIdCode: "TSUE-2027-0412",
+    dormRoom: "Dorm #3, Room 308",
+  });
 
   const [voiceRole, setVoiceRole] = useState<VoiceRole>("restaurant");
   const [voiceInput, setVoiceInput] = useState<string>(DEFAULT_PROMPTS.restaurant);
@@ -57,10 +76,33 @@ export default function StudentFoodAIApp() {
     },
   ]);
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 4000);
-  };
+  }, []);
+
+  const syncFromSupabase = useCallback(async () => {
+    const res = await fetchLiveCatalog();
+    if (res.connected) {
+      setDbConnected(true);
+      if (res.restaurants && res.restaurants.length > 0) {
+        setRestaurants(res.restaurants);
+      }
+      if (res.batches && res.batches.length > 0) {
+        setBatches(res.batches);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    void syncFromSupabase();
+    const unsubscribe = subscribeToLiveBatches(() => {
+      void syncFromSupabase();
+    });
+    return () => {
+      unsubscribe();
+    };
+  }, [syncFromSupabase]);
 
   const pricedBatches = useMemo(() => {
     return batches.map((b) => {
@@ -88,7 +130,7 @@ export default function StudentFoodAIApp() {
     allergens: string[];
     sourceChannel: "voice_ai" | "merchant_web";
   }) => {
-    const rest = INITIAL_RESTAURANTS.find((r) => r.id === payload.restaurantId) ?? INITIAL_RESTAURANTS[0];
+    const rest = restaurants.find((r) => r.id === payload.restaurantId) ?? restaurants[0];
     const newBatch: FoodBatch = {
       id: `batch-${Date.now()}`,
       restaurantId: rest.id,
@@ -116,6 +158,11 @@ export default function StudentFoodAIApp() {
   };
 
   const handleReserve = (batchId: string, mode: "self_pickup" | "student_delivery") => {
+    if (!verifiedStudent) {
+      setVerifyOpen(true);
+      showToast("Please verify your Student ID first.");
+      return;
+    }
     const target = pricedBatches.find((b) => b.id === batchId);
     if (!target || target.remainingQty <= 0) return;
 
@@ -138,8 +185,8 @@ export default function StudentFoodAIApp() {
       batchId: target.id,
       batchTitle: target.title,
       restaurantName: target.restaurantName,
-      studentName: "Azizbek Tursunov",
-      studentDorm: "Dorm #3, Room 308",
+      studentName: verifiedStudent.fullName,
+      studentDorm: verifiedStudent.dormRoom,
       quantity: 1,
       fulfillmentMode: mode,
       bringOwnContainer: mode === "self_pickup" && ownContainer,
@@ -240,7 +287,7 @@ export default function StudentFoodAIApp() {
       const qtyMatch = prompt.match(/(\d+)/);
       const qty = qtyMatch ? Number(qtyMatch[1]) : 8;
       addBatch({
-        restaurantId: "rest-1",
+        restaurantId: restaurants[0]?.id ?? "rest-1",
         title: prompt.toLowerCase().includes("samsa") ? "Tandoor Samsa Combo" : "Evening Samarkand Plov",
         quantity: qty,
         originalPrice: 4.4,
@@ -296,7 +343,35 @@ export default function StudentFoodAIApp() {
         </div>
       )}
 
-      <Navbar activeTab={activeTab} onSelectTab={setActiveTab} />
+      <StudentVerifyModal
+        open={verifyOpen}
+        current={verifiedStudent}
+        onClose={() => setVerifyOpen(false)}
+        onVerify={(info) => {
+          setVerifiedStudent(info);
+          showToast(`Verified student: ${info.fullName} (${info.studentIdCode})`);
+        }}
+      />
+
+      <CourierPledgeModal
+        open={pledgeOpen}
+        alreadyAccepted={courier.agreementAccepted}
+        onClose={() => setPledgeOpen(false)}
+        onAccept={() => {
+          setCourier((c) => ({ ...c, agreementAccepted: true, isOnline: true }));
+          showToast("Digital Courier Agreement signed! Runner mode enabled.");
+        }}
+      />
+
+      <Navbar
+        activeTab={activeTab}
+        lang={lang}
+        dbConnected={dbConnected}
+        verifiedStudentName={verifiedStudent?.fullName ?? null}
+        onSelectTab={setActiveTab}
+        onToggleLang={() => setLang((l) => (l === "en" ? "uz" : "en"))}
+        onOpenVerify={() => setVerifyOpen(true)}
+      />
 
       <VoiceSandbox
         voiceRole={voiceRole}
@@ -317,6 +392,7 @@ export default function StudentFoodAIApp() {
       {activeTab === "student" && (
         <StudentMarketplace
           batches={pricedBatches}
+          lang={lang}
           ownContainer={ownContainer}
           courierOnline={courier.isOnline}
           onToggleContainer={setOwnContainer}
@@ -326,7 +402,7 @@ export default function StudentFoodAIApp() {
 
       {activeTab === "restaurant" && (
         <RestaurantPortal
-          restaurants={INITIAL_RESTAURANTS}
+          restaurants={restaurants}
           onPublishManual={(payload) => addBatch({ ...payload, sourceChannel: "merchant_web" })}
         />
       )}
@@ -335,7 +411,12 @@ export default function StudentFoodAIApp() {
         <CourierPortal
           courier={courier}
           orders={orders}
+          onOpenPledge={() => setPledgeOpen(true)}
           onToggleOnline={() => {
+            if (!courier.agreementAccepted) {
+              setPledgeOpen(true);
+              return;
+            }
             if (!courier.isOnline && !isAccountUnlocked(courier.suspendedUntil, courier.unpaidDebtUsd)) {
               showToast("Account locked: BOTH 6-month suspension expiry and debt repayment are required.");
               return;
