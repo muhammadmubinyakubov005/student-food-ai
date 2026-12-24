@@ -9,7 +9,14 @@ import { RestaurantPortal } from "@/components/RestaurantPortal";
 import { StudentMarketplace } from "@/components/StudentMarketplace";
 import { StudentVerifyModal, VerifiedStudentInfo } from "@/components/StudentVerifyModal";
 import { VoiceSandbox } from "@/components/VoiceSandbox";
-import { simulateVoiceTurn } from "@/lib/api";
+import {
+  getDashboardWsUrl,
+  mapRemoteBatches,
+  mapRemoteOrders,
+  RemoteSnapshot,
+  simulateVoiceTurn,
+  triggerOutboundCall,
+} from "@/lib/api";
 import { Lang } from "@/lib/i18n";
 import {
   INITIAL_BATCHES,
@@ -41,10 +48,24 @@ const DEFAULT_PROMPTS: Record<VoiceRole, string> = {
   safety_check: "Buyer is not opening door or giving PIN for SF-101",
 };
 
+function speakText(text: string): void {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = "en-US";
+    utter.rate = 1.03;
+    window.speechSynthesis.speak(utter);
+  } catch {
+    // Ignore browser audio errors silently
+  }
+}
+
 export default function StudentFoodAIApp() {
   const [activeTab, setActiveTab] = useState<RoleTab>("student");
   const [lang, setLang] = useState<Lang>("en");
   const [dbConnected, setDbConnected] = useState<boolean>(false);
+  const [wsConnected, setWsConnected] = useState<boolean>(false);
 
   const [restaurants, setRestaurants] = useState<Restaurant[]>(INITIAL_RESTAURANTS);
   const [batches, setBatches] = useState<FoodBatch[]>(INITIAL_BATCHES);
@@ -69,16 +90,31 @@ export default function StudentFoodAIApp() {
   const [voiceRole, setVoiceRole] = useState<VoiceRole>("restaurant");
   const [voiceInput, setVoiceInput] = useState<string>(DEFAULT_PROMPTS.restaurant);
   const [voiceBusy, setVoiceBusy] = useState<boolean>(false);
+  const [callBusy, setCallBusy] = useState<boolean>(false);
+  const [audioEnabled, setAudioEnabled] = useState<boolean>(true);
   const [transcript, setTranscript] = useState<VoiceTranscriptEntry[]>([
     {
       speaker: "ai",
-      text: "Twilio ConversationRelay ready (model: gemini-helium). Try any voice command or call our campus line!",
+      text: "Student Food AI Voice ready! Speak here, or click Call Now to receive a live call from +1 737-250-8034.",
     },
   ]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 4000);
+    setTimeout(() => setToast(null), 5000);
+  }, []);
+
+  const applyRemoteSnapshot = useCallback((snapshot?: RemoteSnapshot) => {
+    if (!snapshot) return;
+    if (snapshot.batches && snapshot.batches.length > 0) {
+      setBatches(mapRemoteBatches(snapshot.batches));
+    }
+    if (snapshot.orders && snapshot.orders.length > 0) {
+      setOrders(mapRemoteOrders(snapshot.orders));
+    }
+    if (snapshot.impact) {
+      setImpact(snapshot.impact);
+    }
   }, []);
 
   const syncFromSupabase = useCallback(async () => {
@@ -96,13 +132,38 @@ export default function StudentFoodAIApp() {
 
   useEffect(() => {
     void syncFromSupabase();
-    const unsubscribe = subscribeToLiveBatches(() => {
+    const unsubscribeDb = subscribeToLiveBatches(() => {
       void syncFromSupabase();
     });
+
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(getDashboardWsUrl());
+      ws.onopen = () => setWsConnected(true);
+      ws.onclose = () => setWsConnected(false);
+      ws.onerror = () => setWsConnected(false);
+      ws.onmessage = (event) => {
+        try {
+          const parsed = JSON.parse(String(event.data)) as {
+            type?: string;
+            data?: RemoteSnapshot;
+          };
+          if (parsed.type === "state_update" && parsed.data) {
+            applyRemoteSnapshot(parsed.data);
+          }
+        } catch {
+          // Ignore malformed ws message
+        }
+      };
+    } catch {
+      setWsConnected(false);
+    }
+
     return () => {
-      unsubscribe();
+      unsubscribeDb();
+      if (ws) ws.close();
     };
-  }, [syncFromSupabase]);
+  }, [applyRemoteSnapshot, syncFromSupabase]);
 
   const pricedBatches = useMemo(() => {
     return batches.map((b) => {
@@ -266,6 +327,30 @@ export default function StudentFoodAIApp() {
     showToast(`30s Twilio safety call triggered for ${order.orderCode}.`);
   };
 
+  const handleCallPhone = async (phone: string) => {
+    setCallBusy(true);
+    const res = await triggerOutboundCall(phone, voiceRole);
+    setCallBusy(false);
+    if (res.ok && !res.simulated) {
+      showToast(`Calling ${phone} from +1 737-250-8034! Pick up your phone!`);
+      setTranscript((prev) => [
+        ...prev,
+        {
+          speaker: "tool",
+          text: `Twilio outbound call initiated -> ${phone} (SID: ${res.callSid ?? "ok"})`,
+        },
+      ]);
+    } else if (res.ok && res.simulated) {
+      showToast(`Simulated outbound call to ${phone} (add TWILIO_AUTH_TOKEN on Render for real PSTN).`);
+    } else {
+      showToast(`Call error: ${res.error ?? "Check Twilio Geo Permissions or verified caller ID."}`);
+      setTranscript((prev) => [
+        ...prev,
+        { speaker: "tool", text: `Twilio call error: ${res.error ?? "unknown"}` },
+      ]);
+    }
+  };
+
   const handleRunVoice = async () => {
     const prompt = voiceInput.trim();
     if (!prompt) return;
@@ -274,11 +359,16 @@ export default function StudentFoodAIApp() {
 
     const remote = await simulateVoiceTurn(voiceRole, prompt);
     if (remote) {
+      applyRemoteSnapshot(remote.state);
       setTranscript((prev) => [
         ...prev,
         ...(remote.toolUsed ? [{ speaker: "tool" as const, text: `Called ${remote.toolUsed}()` }] : []),
         { speaker: "ai", text: remote.replyText },
       ]);
+      if (audioEnabled) speakText(remote.replyText);
+      if (remote.toolUsed === "publish_surplus_batch") {
+        showToast("Live surplus card updated in Student Marketplace!");
+      }
       setVoiceBusy(false);
       return;
     }
@@ -297,40 +387,42 @@ export default function StudentFoodAIApp() {
         allergens: ["halal"],
         sourceChannel: "voice_ai",
       });
+      const reply = `Published ${qty} fresh surplus portions live for verified students!`;
       setTranscript((prev) => [
         ...prev,
         { speaker: "tool", text: `publish_surplus_batch(qty=${qty}, storage='hot', allergens=['halal'])` },
-        { speaker: "ai", text: `Published ${qty} fresh surplus portions live for verified students!` },
+        { speaker: "ai", text: reply },
       ]);
+      if (audioEnabled) speakText(reply);
     } else if (voiceRole === "student") {
       const cheapest = [...pricedBatches].sort((a, b) => a.currentPrice - b.currentPrice)[0];
+      const reply = cheapest
+        ? `Best option is ${cheapest.title} at $${cheapest.currentPrice.toFixed(2)} (${cheapest.discountPercent}% off, ${cheapest.walkMinutes} min walk).`
+        : "No meals currently available.";
       setTranscript((prev) => [
         ...prev,
         { speaker: "tool", text: "search_student_meals(max_budget=2.50)" },
-        {
-          speaker: "ai",
-          text: cheapest
-            ? `Best option is ${cheapest.title} at $${cheapest.currentPrice.toFixed(2)} (${cheapest.discountPercent}% off, ${cheapest.walkMinutes} min walk).`
-            : "No meals currently available.",
-        },
+        { speaker: "ai", text: reply },
       ]);
+      if (audioEnabled) speakText(reply);
     } else if (voiceRole === "courier") {
       const openOrder = orders.find((o) => o.status !== "delivered");
+      const reply = `Assigned! Scan pickup QR ${openOrder?.pickupQrCode ?? "QR-101"} first, then verify buyer's 4-digit PIN BEFORE handing over food.`;
       setTranscript((prev) => [
         ...prev,
         { speaker: "tool", text: `accept_courier_batch(order='${openOrder?.orderCode ?? "SF-101"}')` },
-        {
-          speaker: "ai",
-          text: `Assigned! Scan pickup QR ${openOrder?.pickupQrCode ?? "QR-101"} first, then verify buyer's 4-digit PIN BEFORE handing over food.`,
-        },
+        { speaker: "ai", text: reply },
       ]);
+      if (audioEnabled) speakText(reply);
     } else if (orders[0]) {
       handleFlagPinIssue(orders[0]);
+      const reply = `Safety escalation logged for ${orders[0].orderCode}. Escrow frozen while Twilio calls the buyer.`;
       setTranscript((prev) => [
         ...prev,
         { speaker: "tool", text: `escalate_dispute_or_delay(order='${orders[0].orderCode}')` },
-        { speaker: "ai", text: `Safety escalation logged for ${orders[0].orderCode}. Escrow frozen while Twilio calls the buyer.` },
+        { speaker: "ai", text: reply },
       ]);
+      if (audioEnabled) speakText(reply);
     }
     setVoiceBusy(false);
   };
@@ -377,6 +469,9 @@ export default function StudentFoodAIApp() {
         voiceRole={voiceRole}
         voiceInput={voiceInput}
         voiceBusy={voiceBusy}
+        callBusy={callBusy}
+        audioEnabled={audioEnabled}
+        wsConnected={wsConnected}
         transcript={transcript}
         timeShiftMin={timeShiftMin}
         onChangeRole={(r) => {
@@ -385,6 +480,8 @@ export default function StudentFoodAIApp() {
         }}
         onChangeInput={setVoiceInput}
         onRunVoice={handleRunVoice}
+        onCallPhone={(phone) => void handleCallPhone(phone)}
+        onToggleAudio={() => setAudioEnabled((a) => !a)}
         onChangeTimeShift={setTimeShiftMin}
         onNotify={showToast}
       />

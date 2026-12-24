@@ -1,17 +1,23 @@
 "use client";
 
-import { Mic, PhoneCall, TrendingDown } from "lucide-react";
+import { useState } from "react";
+import { Mic, PhoneCall, PhoneOutgoing, TrendingDown, Volume2, VolumeX } from "lucide-react";
 import { VoiceRole, VoiceTranscriptEntry } from "@/lib/types";
 
 interface VoiceSandboxProps {
   voiceRole: VoiceRole;
   voiceInput: string;
   voiceBusy: boolean;
+  callBusy: boolean;
+  audioEnabled: boolean;
+  wsConnected: boolean;
   transcript: VoiceTranscriptEntry[];
   timeShiftMin: number;
   onChangeRole: (role: VoiceRole) => void;
   onChangeInput: (val: string) => void;
   onRunVoice: () => void;
+  onCallPhone: (phone: string) => void;
+  onToggleAudio: () => void;
   onChangeTimeShift: (mins: number) => void;
   onNotify: (msg: string) => void;
 }
@@ -34,14 +40,21 @@ export function VoiceSandbox({
   voiceRole,
   voiceInput,
   voiceBusy,
+  callBusy,
+  audioEnabled,
+  wsConnected,
   transcript,
   timeShiftMin,
   onChangeRole,
   onChangeInput,
   onRunVoice,
+  onCallPhone,
+  onToggleAudio,
   onChangeTimeShift,
   onNotify,
 }: VoiceSandboxProps) {
+  const [phoneNumber, setPhoneNumber] = useState("+998200127556");
+
   const handleMic = () => {
     const win = window as unknown as {
       SpeechRecognition?: SpeechRecognitionCtor;
@@ -73,15 +86,27 @@ export function VoiceSandbox({
             <PhoneCall className="h-5 w-5" />
           </div>
           <div>
-            <h2 className="text-base font-semibold text-white">
-              Live Voice AI Sandbox (Twilio ConversationRelay + Gemini Helium)
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-semibold text-white">
+                Live Voice AI Sandbox (Twilio + Gemini)
+              </h2>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                  wsConnected
+                    ? "bg-emerald-500/20 text-emerald-300"
+                    : "bg-slate-800 text-slate-400"
+                }`}
+              >
+                {wsConnected ? "LIVE SYNC ON" : "REST MODE"}
+              </span>
+            </div>
             <p className="text-xs text-slate-400">
-              Test Restaurant, Student, Courier, and Safety Check voice flows — instant marketplace updates.
+              Speak in browser OR trigger a real Twilio phone call from{" "}
+              <span className="font-mono text-emerald-300">+1 737-250-8034</span> to your phone!
             </p>
           </div>
         </div>
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {ROLE_OPTIONS.map((r) => (
             <button
               key={r}
@@ -96,7 +121,43 @@ export function VoiceSandbox({
               {r.replace("_", " ")}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={onToggleAudio}
+            title="Toggle spoken AI audio"
+            className={`ml-1 inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium ${
+              audioEnabled
+                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                : "border-slate-700 bg-slate-800 text-slate-400"
+            }`}
+          >
+            {audioEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+            {audioEnabled ? "Audio On" : "Muted"}
+          </button>
         </div>
+      </div>
+
+      {/* Live Outbound Phone Call Bar */}
+      <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 p-3">
+        <PhoneOutgoing className="h-4 w-4 text-sky-300" />
+        <span className="text-xs font-medium text-sky-200">Call My Phone Live:</span>
+        <input
+          value={phoneNumber}
+          onChange={(e) => setPhoneNumber(e.target.value)}
+          placeholder="+998200127556"
+          className="w-44 rounded-lg border border-sky-500/30 bg-slate-950/90 px-3 py-1.5 font-mono text-xs text-white focus:border-sky-400 focus:outline-none"
+        />
+        <button
+          type="button"
+          disabled={callBusy || !phoneNumber.trim()}
+          onClick={() => onCallPhone(phoneNumber.trim())}
+          className="rounded-lg bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+        >
+          {callBusy ? "Dialing..." : "Call Now"}
+        </button>
+        <span className="text-[11px] text-slate-300">
+          Role: <strong className="capitalize text-sky-300">{voiceRole.replace("_", " ")}</strong> · Instant marketplace update on live call
+        </span>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-3">
