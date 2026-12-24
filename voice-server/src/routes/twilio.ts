@@ -2,7 +2,7 @@ import { Router } from "express";
 import twilio from "twilio";
 import { config } from "../config.js";
 import { store } from "../store.js";
-import { VoiceRole } from "../geminiTools.js";
+import { runVoiceTurn, VoiceRole } from "../geminiTools.js";
 
 const GREETINGS: Record<VoiceRole, string> = {
   restaurant:
@@ -15,31 +15,141 @@ const GREETINGS: Record<VoiceRole, string> = {
     "Hi, this is the Student Food AI automated safety check. Is everything okay with your active campus delivery?",
 };
 
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function parseRole(raw: unknown): VoiceRole {
+  const s = String(raw ?? "restaurant");
+  return s in GREETINGS ? (s as VoiceRole) : "restaurant";
+}
+
+export async function sendDemoSms(
+  to: string,
+  body: string
+): Promise<{ simulated: boolean; messageSid?: string }> {
+  if (!config.twilio.isConfigured) {
+    console.log(`[SMS Simulated -> ${to}] ${body}`);
+    return { simulated: true };
+  }
+  const client = twilio(config.twilio.accountSid, config.twilio.authToken);
+  const message = await client.messages.create({
+    to,
+    from: config.twilio.phoneNumber,
+    body,
+  });
+  return { simulated: false, messageSid: message.sid };
+}
+
 export function createTwilioRouter(broadcastState: () => void): Router {
   const router = Router();
 
+  /**
+   * Unified Voice Webhook:
+   * - Default (Full Access / $25 Promo Code): Twilio <ConversationRelay> WebSocket streaming
+   * - Limited Trial (?mode=gather): Programmable Voice <Gather input="speech"> (works at $0 today!)
+   */
   router.post("/twilio/voice", (req, res) => {
-    const rawRole = String(req.query.role ?? "restaurant");
-    const role: VoiceRole = rawRole in GREETINGS ? (rawRole as VoiceRole) : "restaurant";
+    const role = parseRole(req.query.role);
+    const mode = String(req.query.mode ?? "relay");
+    const greeting = escapeXml(GREETINGS[role]);
 
-    const twiml = `<?xml version="1.0" encoding="UTF-8"?>
+    if (mode === "gather") {
+      const actionUrl = escapeXml(
+        `${config.publicUrl}/twilio/gather-turn?role=${encodeURIComponent(role)}`
+      );
+      const gatherTwiml = `<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Gather input="speech" speechTimeout="auto" action="${actionUrl}" method="POST">
+    <Say voice="Polly.Joanna">${greeting}</Say>
+  </Gather>
+  <Say voice="Polly.Joanna">I did not hear anything. Thanks for calling Student Food AI. Goodbye!</Say>
+</Response>`;
+      res.type("text/xml").send(gatherTwiml);
+      return;
+    }
+
+    const wsTarget = escapeXml(`${config.wsUrl}/ws?role=${encodeURIComponent(role)}`);
+    const relayTwiml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <Connect>
     <ConversationRelay
-      url="${config.wsUrl}/ws?role=${encodeURIComponent(role)}"
-      welcomeGreeting="${GREETINGS[role]}"
+      url="${wsTarget}"
+      welcomeGreeting="${greeting}"
       transcriptionProvider="deepgram"
       ttsProvider="elevenlabs"
     />
   </Connect>
 </Response>`;
+    res.type("text/xml").send(relayTwiml);
+  });
 
+  /**
+   * Limited Trial Multi-Turn Speech Handler (Twilio <Gather input="speech"> -> Gemini Helium)
+   */
+  router.post("/twilio/gather-turn", async (req, res) => {
+    const role = parseRole(req.query.role);
+    const previousInteractionId = req.query.prev ? String(req.query.prev) : undefined;
+    const speech = String(req.body.SpeechResult ?? "").trim();
+    const callerFrom = String(req.body.From ?? "Twilio Trial Caller");
+
+    if (!speech) {
+      res.type("text/xml").send(`<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Say voice="Polly.Joanna">I did not catch that. Thanks for calling Student Food AI. Goodbye!</Say>
+</Response>`);
+      return;
+    }
+
+    const result = await runVoiceTurn({
+      role,
+      userPrompt: speech,
+      previousInteractionId,
+    });
+
+    store.addVoiceLog({
+      role,
+      direction: "inbound",
+      callerLabel: `${callerFrom} (Gather)`,
+      summary: result.toolUsed ? `Executed ${result.toolUsed}` : "Limited Trial speech turn",
+      toolCallName: result.toolUsed,
+      transcript: [
+        { speaker: "caller", text: speech },
+        ...(result.toolUsed ? [{ speaker: "tool" as const, text: `Called ${result.toolUsed}()` }] : []),
+        { speaker: "ai", text: result.replyText },
+      ],
+    });
+    broadcastState();
+
+    const nextAction = escapeXml(
+      `${config.publicUrl}/twilio/gather-turn?role=${encodeURIComponent(role)}${
+        result.interactionId ? `&prev=${encodeURIComponent(result.interactionId)}` : ""
+      }`
+    );
+    const replySafe = escapeXml(result.replyText);
+
+    const twiml = `<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Gather input="speech" speechTimeout="auto" action="${nextAction}" method="POST">
+    <Say voice="Polly.Joanna">${replySafe}</Say>
+  </Gather>
+  <Say voice="Polly.Joanna">Thanks for calling Student Food AI. Goodbye!</Say>
+</Response>`;
     res.type("text/xml").send(twiml);
   });
 
+  /**
+   * Outbound Voice Call Trigger (Courier Dispatch, 15-min Late Check, 30s Missing-PIN Check)
+   */
   router.post("/twilio/outbound", async (req, res) => {
     const to = String(req.body.to ?? "").trim();
-    const role = (req.body.role as VoiceRole) ?? "courier";
+    const role = parseRole(req.body.role);
+    const mode = String(req.body.mode ?? "gather");
     if (!to) {
       res.status(400).json({ error: "Destination phone number 'to' is required" });
       return;
@@ -51,9 +161,7 @@ export function createTwilioRouter(broadcastState: () => void): Router {
         direction: "outbound",
         callerLabel: to,
         summary: "Simulated outbound Twilio call (configure TWILIO_* env vars for live PSTN)",
-        transcript: [
-          { speaker: "ai", text: `Dialing ${to} with role=${role} via Twilio ConversationRelay...` },
-        ],
+        transcript: [{ speaker: "ai", text: `Dialing ${to} with role=${role} (mode=${mode})...` }],
       });
       broadcastState();
       res.json({ simulated: true, log: simulated });
@@ -65,11 +173,29 @@ export function createTwilioRouter(broadcastState: () => void): Router {
       const call = await client.calls.create({
         to,
         from: config.twilio.phoneNumber,
-        url: `${config.publicUrl}/twilio/voice?role=${encodeURIComponent(role)}`,
+        url: `${config.publicUrl}/twilio/voice?role=${encodeURIComponent(role)}&mode=${encodeURIComponent(mode)}`,
       });
       res.json({ simulated: false, callSid: call.sid });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : "Twilio outbound call failed" });
+    }
+  });
+
+  /**
+   * SMS Delivery PIN & Pickup QR Sender
+   */
+  router.post("/twilio/sms", async (req, res) => {
+    const to = String(req.body.to ?? "").trim();
+    const body = String(req.body.body ?? "").trim();
+    if (!to || !body) {
+      res.status(400).json({ error: "Both 'to' and 'body' are required" });
+      return;
+    }
+    try {
+      const out = await sendDemoSms(to, body);
+      res.json(out);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : "Twilio SMS failed" });
     }
   });
 
