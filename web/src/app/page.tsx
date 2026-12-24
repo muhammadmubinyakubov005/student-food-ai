@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AdminDashboard } from "@/components/AdminDashboard";
 import { CourierPledgeModal } from "@/components/CourierPledgeModal";
 import { CourierPortal } from "@/components/CourierPortal";
@@ -10,12 +10,27 @@ import { StudentMarketplace } from "@/components/StudentMarketplace";
 import { StudentVerifyModal, VerifiedStudentInfo } from "@/components/StudentVerifyModal";
 import { VoiceSandbox } from "@/components/VoiceSandbox";
 import {
+  confirmRemotePickup,
+  createRemoteOrder,
+  fetchRemoteState,
+  flagRemotePinIssue,
   getDashboardWsUrl,
   mapRemoteBatches,
+  mapRemoteCourier,
   mapRemoteOrders,
+  payRemoteCourierDebt,
+  publishRemoteBatch,
   RemoteSnapshot,
+  resetRemoteCourierLock,
+  resetRemoteDemo,
+  resolveRemoteDispute,
+  sendTwilioSms,
+  signRemoteCourierAgreement,
+  simulateRemoteCourierBreach,
   simulateVoiceTurn,
+  toggleRemoteCourier,
   triggerOutboundCall,
+  verifyRemoteDeliveryPin,
 } from "@/lib/api";
 import { Lang } from "@/lib/i18n";
 import {
@@ -29,6 +44,7 @@ import {
 import { calculateDynamicPrice, isAccountUnlocked } from "@/lib/pricing";
 import { fetchLiveCatalog, subscribeToLiveBatches } from "@/lib/supabase";
 import {
+  AuditLogItem,
   CourierProfile,
   DisputeCase,
   FoodBatch,
@@ -37,14 +53,15 @@ import {
   Restaurant,
   RoleTab,
   StorageType,
+  VoiceLogItem,
   VoiceRole,
   VoiceTranscriptEntry,
 } from "@/lib/types";
 
 const DEFAULT_PROMPTS: Record<VoiceRole, string> = {
   restaurant: "We have 10 portions of hot Samarkand plov left, halal, closing in 50 minutes.",
-  student: "I have $2.50, what hot halal meal is closest to Dorm #3?",
-  courier: "Accept the batch order for Dorm #3",
+  student: "What hot halal meal is available under $3?",
+  courier: "Accept the batch order SF-101 for Dorm #3",
   safety_check: "Buyer is not opening door or giving PIN for SF-101",
 };
 
@@ -72,10 +89,15 @@ export default function StudentFoodAIApp() {
   const [orders, setOrders] = useState<OrderItem[]>(INITIAL_ORDERS);
   const [courier, setCourier] = useState<CourierProfile>(INITIAL_COURIER);
   const [disputes, setDisputes] = useState<DisputeCase[]>(INITIAL_DISPUTES);
+  const [voiceLogs, setVoiceLogs] = useState<VoiceLogItem[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [impact, setImpact] = useState<ImpactMetrics>(INITIAL_IMPACT);
+
   const [timeShiftMin, setTimeShiftMin] = useState<number>(0);
   const [ownContainer, setOwnContainer] = useState<boolean>(true);
   const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const voiceServerActiveRef = useRef<boolean>(false);
 
   const [verifyOpen, setVerifyOpen] = useState<boolean>(false);
   const [pledgeOpen, setPledgeOpen] = useState<boolean>(false);
@@ -89,28 +111,63 @@ export default function StudentFoodAIApp() {
 
   const [voiceRole, setVoiceRole] = useState<VoiceRole>("restaurant");
   const [voiceInput, setVoiceInput] = useState<string>(DEFAULT_PROMPTS.restaurant);
+  const [phoneNumber, setPhoneNumber] = useState<string>("+998200127556");
   const [voiceBusy, setVoiceBusy] = useState<boolean>(false);
   const [callBusy, setCallBusy] = useState<boolean>(false);
+  const [smsBusy, setSmsBusy] = useState<boolean>(false);
+  const [smsBusyOrderId, setSmsBusyOrderId] = useState<string | null>(null);
+  const [publishBusy, setPublishBusy] = useState<boolean>(false);
+  const [resetBusy, setResetBusy] = useState<boolean>(false);
   const [audioEnabled, setAudioEnabled] = useState<boolean>(true);
   const [transcript, setTranscript] = useState<VoiceTranscriptEntry[]>([
     {
       speaker: "ai",
-      text: "Student Food AI Voice ready! Speak here, or click Call Now to receive a live call from +1 737-250-8034.",
+      text: "Student Food AI Voice ready! Try a Quick Demo chip, speak via Mic, or test live Twilio SMS/Call.",
     },
   ]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 5000);
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 5000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+    };
   }, []);
 
   const applyRemoteSnapshot = useCallback((snapshot?: RemoteSnapshot) => {
     if (!snapshot) return;
-    if (snapshot.batches && snapshot.batches.length > 0) {
+    voiceServerActiveRef.current = true;
+    if (snapshot.restaurants && snapshot.restaurants.length > 0) {
+      setRestaurants(snapshot.restaurants);
+    }
+    if (snapshot.batches) {
       setBatches(mapRemoteBatches(snapshot.batches));
     }
-    if (snapshot.orders && snapshot.orders.length > 0) {
+    if (snapshot.orders) {
       setOrders(mapRemoteOrders(snapshot.orders));
+    }
+    if (snapshot.couriers && snapshot.couriers.length > 0) {
+      setCourier(mapRemoteCourier(snapshot.couriers[0]));
+    }
+    if (snapshot.disputes) {
+      setDisputes(snapshot.disputes);
+    }
+    if (snapshot.voiceLogs) {
+      setVoiceLogs(snapshot.voiceLogs);
+    }
+    if (snapshot.auditLogs) {
+      setAuditLogs(snapshot.auditLogs);
     }
     if (snapshot.impact) {
       setImpact(snapshot.impact);
@@ -121,46 +178,79 @@ export default function StudentFoodAIApp() {
     const res = await fetchLiveCatalog();
     if (res.connected) {
       setDbConnected(true);
-      if (res.restaurants && res.restaurants.length > 0) {
-        setRestaurants(res.restaurants);
-      }
-      if (res.batches && res.batches.length > 0) {
-        setBatches(res.batches);
+      if (!voiceServerActiveRef.current) {
+        if (res.restaurants && res.restaurants.length > 0) {
+          setRestaurants(res.restaurants);
+        }
+        if (res.batches && res.batches.length > 0) {
+          setBatches(res.batches);
+        }
       }
     }
   }, []);
 
   useEffect(() => {
+    let active = true;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempts = 0;
+    const maxAttempts = 6;
+
+    void fetchRemoteState().then((snapshot) => {
+      if (active && snapshot) {
+        applyRemoteSnapshot(snapshot);
+      }
+    });
+
     void syncFromSupabase();
     const unsubscribeDb = subscribeToLiveBatches(() => {
       void syncFromSupabase();
     });
 
-    let ws: WebSocket | null = null;
-    try {
-      ws = new WebSocket(getDashboardWsUrl());
-      ws.onopen = () => setWsConnected(true);
-      ws.onclose = () => setWsConnected(false);
-      ws.onerror = () => setWsConnected(false);
-      ws.onmessage = (event) => {
-        try {
-          const parsed = JSON.parse(String(event.data)) as {
-            type?: string;
-            data?: RemoteSnapshot;
-          };
-          if (parsed.type === "state_update" && parsed.data) {
-            applyRemoteSnapshot(parsed.data);
+    const connectWs = () => {
+      if (!active || attempts >= maxAttempts) return;
+      attempts += 1;
+      try {
+        ws = new WebSocket(getDashboardWsUrl());
+        ws.onopen = () => {
+          if (!active) return;
+          attempts = 0;
+          setWsConnected(true);
+        };
+        ws.onclose = () => {
+          if (!active) return;
+          setWsConnected(false);
+          if (attempts < maxAttempts) {
+            reconnectTimer = setTimeout(connectWs, 5000);
           }
-        } catch {
-          // Ignore malformed ws message
-        }
-      };
-    } catch {
-      setWsConnected(false);
-    }
+        };
+        ws.onerror = () => {
+          if (active) setWsConnected(false);
+        };
+        ws.onmessage = (event) => {
+          try {
+            const parsed = JSON.parse(String(event.data)) as {
+              type?: string;
+              data?: RemoteSnapshot;
+            };
+            if (parsed.type === "state_update" && parsed.data) {
+              applyRemoteSnapshot(parsed.data);
+            }
+          } catch {
+            // Ignore malformed ws message
+          }
+        };
+      } catch {
+        setWsConnected(false);
+      }
+    };
+
+    connectWs();
 
     return () => {
+      active = false;
       unsubscribeDb();
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       if (ws) ws.close();
     };
   }, [applyRemoteSnapshot, syncFromSupabase]);
@@ -180,7 +270,7 @@ export default function StudentFoodAIApp() {
     });
   }, [batches, timeShiftMin]);
 
-  const addBatch = (payload: {
+  const addBatch = async (payload: {
     restaurantId: string;
     title: string;
     quantity: number;
@@ -191,6 +281,26 @@ export default function StudentFoodAIApp() {
     allergens: string[];
     sourceChannel: "voice_ai" | "merchant_web";
   }) => {
+    setPublishBusy(true);
+    const remote = await publishRemoteBatch({
+      restaurantId: payload.restaurantId,
+      title: payload.title,
+      quantity: payload.quantity,
+      originalPrice: payload.originalPrice,
+      minPrice: payload.minPrice,
+      minutesUntilClose: payload.minutesLeft,
+      storageType: payload.storageType,
+      allergens: payload.allergens,
+      sourceChannel: payload.sourceChannel,
+    });
+    setPublishBusy(false);
+
+    if (remote.ok && remote.data?.state) {
+      applyRemoteSnapshot(remote.data.state);
+      showToast(`Published ${payload.quantity}x ${payload.title} live!`);
+      return;
+    }
+
     const rest = restaurants.find((r) => r.id === payload.restaurantId) ?? restaurants[0];
     const newBatch: FoodBatch = {
       id: `batch-${Date.now()}`,
@@ -215,10 +325,10 @@ export default function StudentFoodAIApp() {
       status: "active",
     };
     setBatches((prev) => [newBatch, ...prev]);
-    showToast(`Published ${newBatch.initialQty}x ${newBatch.title} live!`);
+    showToast(`Published ${newBatch.initialQty}x ${newBatch.title} (local demo fallback).`);
   };
 
-  const handleReserve = (batchId: string, mode: "self_pickup" | "student_delivery") => {
+  const handleReserve = async (batchId: string, mode: "self_pickup" | "student_delivery") => {
     if (!verifiedStudent) {
       setVerifyOpen(true);
       showToast("Please verify your Student ID first.");
@@ -227,7 +337,24 @@ export default function StudentFoodAIApp() {
     const target = pricedBatches.find((b) => b.id === batchId);
     if (!target || target.remainingQty <= 0) return;
 
-    const ecoDiscount = mode === "self_pickup" && ownContainer ? Number((target.currentPrice * 0.05).toFixed(2)) : 0;
+    const remote = await createRemoteOrder({
+      batchId,
+      quantity: 1,
+      studentName: verifiedStudent.fullName,
+      studentDorm: verifiedStudent.dormRoom,
+      fulfillmentMode: mode,
+      bringOwnContainer: mode === "self_pickup" && ownContainer,
+      sourceChannel: "web",
+    });
+
+    if (remote.ok && remote.data) {
+      applyRemoteSnapshot(remote.data.state);
+      showToast(`Order ${remote.data.orderCode} held in Escrow! PIN: ${remote.data.deliveryPin}`);
+      return;
+    }
+
+    const ecoDiscount =
+      mode === "self_pickup" && ownContainer ? Number((target.currentPrice * 0.05).toFixed(2)) : 0;
     const deliveryFee = mode === "student_delivery" ? 0.45 : 0;
     const pin = String(1000 + Math.floor(Math.random() * 9000));
     const code = `SF-${100 + orders.length + 1}`;
@@ -235,7 +362,11 @@ export default function StudentFoodAIApp() {
     setBatches((prev) =>
       prev.map((b) =>
         b.id === batchId
-          ? { ...b, remainingQty: b.remainingQty - 1, status: b.remainingQty - 1 === 0 ? "sold_out" : "active" }
+          ? {
+              ...b,
+              remainingQty: b.remainingQty - 1,
+              status: b.remainingQty - 1 === 0 ? "sold_out" : "active",
+            }
           : b
       )
     );
@@ -258,7 +389,12 @@ export default function StudentFoodAIApp() {
       pickupQrCode: `QR-${code}`,
       deliveryPin: pin,
       courierName: mode === "student_delivery" && courier.isOnline ? courier.name : null,
-      status: mode === "student_delivery" ? (courier.isOnline ? "courier_assigned" : "batched_for_courier") : "reserved",
+      status:
+        mode === "student_delivery"
+          ? courier.isOnline
+            ? "courier_assigned"
+            : "batched_for_courier"
+          : "reserved",
       escrowStatus: "held",
       pinIssueFlagged: false,
     };
@@ -267,21 +403,48 @@ export default function StudentFoodAIApp() {
     showToast(`Order ${code} held in Escrow! Delivery PIN: ${pin}`);
   };
 
-  const handlePickupQr = (orderId: string) => {
+  const handlePickupQr = async (orderId: string) => {
+    const remote = await confirmRemotePickup(orderId);
+    if (remote.ok && remote.data?.state) {
+      applyRemoteSnapshot(remote.data.state);
+      showToast("Handshake #1 complete: Courier scanned Restaurant Pickup QR.");
+      return;
+    }
     setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status: "picked_up" } : o)));
     showToast("Handshake #1 complete: Courier scanned Restaurant Pickup QR.");
   };
 
-  const handleVerifyPin = (order: OrderItem, rawPin: string) => {
-    if (rawPin.trim() !== order.deliveryPin) {
+  const handleVerifyPin = async (order: OrderItem, rawPin: string) => {
+    const pin = rawPin.trim();
+    if (!pin) {
+      showToast("Enter the 4-digit buyer Delivery PIN first.");
+      return;
+    }
+
+    const remote = await verifyRemoteDeliveryPin(order.id, pin);
+    if (remote.ok && remote.data?.state) {
+      applyRemoteSnapshot(remote.data.state);
+      showToast(`Handshake #2 verified! Escrow released for ${order.orderCode}.`);
+      return;
+    }
+    if (!remote.ok && remote.error && remote.error !== "Failed to fetch" && !remote.error.includes("aborted")) {
+      showToast(remote.error);
+      return;
+    }
+
+    if (pin !== order.deliveryPin) {
       showToast("Invalid PIN! Golden Rule: never hand over food without matching 4-digit PIN.");
       return;
     }
     setOrders((prev) =>
-      prev.map((o) => (o.id === order.id ? { ...o, status: "delivered", escrowStatus: "released" } : o))
+      prev.map((o) =>
+        o.id === order.id ? { ...o, status: "delivered", escrowStatus: "released" } : o
+      )
     );
     const batch = batches.find((b) => b.id === order.batchId);
-    const saved = Math.max(0, (batch?.originalPrice ?? order.unitPriceUsd * 2) - order.unitPriceUsd) + order.ecoDiscountUsd;
+    const saved =
+      Math.max(0, (batch?.originalPrice ?? order.unitPriceUsd * 2) - order.unitPriceUsd) +
+      order.ecoDiscountUsd;
     const payout = order.fulfillmentMode === "student_delivery" ? 1.3 : 0;
 
     setImpact((prev) => ({
@@ -289,7 +452,9 @@ export default function StudentFoodAIApp() {
       totalFoodKgRescued: Number((prev.totalFoodKgRescued + 0.45 * order.quantity).toFixed(2)),
       totalCo2KgPrevented: Number((prev.totalCo2KgPrevented + 1.15 * order.quantity).toFixed(2)),
       totalStudentSavingsUsd: Number((prev.totalStudentSavingsUsd + saved).toFixed(2)),
-      totalRestaurantRecoveredUsd: Number((prev.totalRestaurantRecoveredUsd + order.unitPriceUsd * 0.88).toFixed(2)),
+      totalRestaurantRecoveredUsd: Number(
+        (prev.totalRestaurantRecoveredUsd + order.unitPriceUsd * 0.88).toFixed(2)
+      ),
       totalCourierEarningsUsd: Number((prev.totalCourierEarningsUsd + payout).toFixed(2)),
     }));
     if (payout > 0) {
@@ -302,10 +467,18 @@ export default function StudentFoodAIApp() {
     showToast(`Handshake #2 verified! Escrow released for ${order.orderCode}.`);
   };
 
-  const handleFlagPinIssue = (order: OrderItem) => {
+  const handleFlagPinIssue = async (order: OrderItem) => {
+    const remote = await flagRemotePinIssue(order.id);
+    if (remote.ok && remote.data?.state) {
+      applyRemoteSnapshot(remote.data.state);
+      showToast(`30s Twilio safety call triggered for ${order.orderCode}.`);
+      return;
+    }
     setOrders((prev) =>
       prev.map((o) =>
-        o.id === order.id ? { ...o, status: "disputed", escrowStatus: "disputed_hold", pinIssueFlagged: true } : o
+        o.id === order.id
+          ? { ...o, status: "disputed", escrowStatus: "disputed_hold", pinIssueFlagged: true }
+          : o
       )
     );
     setDisputes((prev) => [
@@ -314,7 +487,8 @@ export default function StudentFoodAIApp() {
         orderCode: order.orderCode,
         targetRole: "student",
         category: "missing_pin",
-        description: "Courier logged GPS + arrival photo. 30-sec Twilio Voice AI call triggered to verify buyer receipt.",
+        description:
+          "Courier logged GPS + arrival photo. 30-sec Twilio Voice AI call triggered to verify buyer receipt.",
         trustWeightUsed: 1.0,
         collusionFlag: false,
         crossBuyerFreshYes: 0,
@@ -325,6 +499,114 @@ export default function StudentFoodAIApp() {
       ...prev,
     ]);
     showToast(`30s Twilio safety call triggered for ${order.orderCode}.`);
+  };
+
+  const handleToggleOnline = async () => {
+    if (!courier.agreementAccepted) {
+      setPledgeOpen(true);
+      return;
+    }
+    if (!courier.isOnline && !isAccountUnlocked(courier.suspendedUntil, courier.unpaidDebtUsd)) {
+      showToast("Account locked: BOTH 6-month suspension expiry and debt repayment are required.");
+      return;
+    }
+    const remote = await toggleRemoteCourier(courier.id);
+    if (remote.ok && remote.data?.state) {
+      applyRemoteSnapshot(remote.data.state);
+      return;
+    }
+    if (!remote.ok && remote.error && remote.error !== "Failed to fetch") {
+      showToast(remote.error);
+      return;
+    }
+    setCourier((c) => ({ ...c, isOnline: !c.isOnline }));
+  };
+
+  const handleAcceptPledge = async () => {
+    const remote = await signRemoteCourierAgreement(courier.id);
+    if (remote.ok && remote.data?.state) {
+      applyRemoteSnapshot(remote.data.state);
+    } else {
+      setCourier((c) => ({ ...c, agreementAccepted: true, isOnline: true }));
+    }
+    showToast("Digital Courier Agreement signed! Runner mode enabled.");
+  };
+
+  const handleSimulateBreach = async () => {
+    const remote = await simulateRemoteCourierBreach(courier.id, 4.5);
+    if (remote.ok && remote.data?.state) {
+      applyRemoteSnapshot(remote.data.state);
+    } else {
+      setCourier((c) => ({
+        ...c,
+        suspendedUntil: new Date(Date.now() + 180 * 86400 * 1000).toISOString(),
+        unpaidDebtUsd: 4.5,
+        isOnline: false,
+      }));
+    }
+    showToast("Simulated breach: 6-month suspension + $4.50 debt applied.");
+  };
+
+  const handlePayDebt = async () => {
+    const remote = await payRemoteCourierDebt(courier.id);
+    if (remote.ok && remote.data?.state) {
+      applyRemoteSnapshot(remote.data.state);
+    } else {
+      setCourier((c) => ({ ...c, unpaidDebtUsd: 0 }));
+    }
+    showToast("Debt settled ($0.00). Account stays locked until 6-month timer expires.");
+  };
+
+  const handleResetLock = async () => {
+    const remote = await resetRemoteCourierLock(courier.id);
+    if (remote.ok && remote.data?.state) {
+      applyRemoteSnapshot(remote.data.state);
+    } else {
+      setCourier((c) => ({ ...c, suspendedUntil: null, unpaidDebtUsd: 0, isOnline: true }));
+    }
+    showToast("Demo account restored to active state.");
+  };
+
+  const handleResolveDispute = async (
+    disputeId: string,
+    decision: "dismiss" | "approve_appeal" | "uphold"
+  ) => {
+    const remote = await resolveRemoteDispute(disputeId, decision);
+    if (remote.ok && remote.data?.state) {
+      applyRemoteSnapshot(remote.data.state);
+      showToast(`Dispute resolved: ${decision.replace("_", " ")}.`);
+      return;
+    }
+    setDisputes((prev) =>
+      prev.map((d) =>
+        d.id === disputeId
+          ? {
+              ...d,
+              status: decision === "uphold" ? "upheld" : "dismissed",
+              appealState: decision === "approve_appeal" ? "approved" : "rejected",
+            }
+          : d
+      )
+    );
+    showToast(`Dispute resolved: ${decision.replace("_", " ")}.`);
+  };
+
+  const handleResetDemo = async () => {
+    setResetBusy(true);
+    const remote = await resetRemoteDemo();
+    setResetBusy(false);
+    if (remote.ok && remote.data?.state) {
+      applyRemoteSnapshot(remote.data.state);
+      showToast("Live demo data reset to fresh pilot state!");
+      return;
+    }
+    setRestaurants(INITIAL_RESTAURANTS);
+    setBatches(INITIAL_BATCHES);
+    setOrders(INITIAL_ORDERS);
+    setCourier(INITIAL_COURIER);
+    setDisputes(INITIAL_DISPUTES);
+    setImpact(INITIAL_IMPACT);
+    showToast("Local demo data reset!");
   };
 
   const handleCallPhone = async (phone: string) => {
@@ -341,7 +623,9 @@ export default function StudentFoodAIApp() {
         },
       ]);
     } else if (res.ok && res.simulated) {
-      showToast(`Simulated outbound call to ${phone} (add TWILIO_AUTH_TOKEN on Render for real PSTN).`);
+      showToast(
+        `Simulated outbound call to ${phone} (configure TWILIO_AUTH_TOKEN on Render for live PSTN).`
+      );
     } else {
       showToast(`Call error: ${res.error ?? "Check Twilio Geo Permissions or verified caller ID."}`);
       setTranscript((prev) => [
@@ -351,8 +635,47 @@ export default function StudentFoodAIApp() {
     }
   };
 
-  const handleRunVoice = async () => {
-    const prompt = voiceInput.trim();
+  const handleSendSms = async (phone: string) => {
+    const active = orders[0];
+    const body = active
+      ? `Student Food AI: Order ${active.orderCode} (${active.batchTitle}). Pickup QR: ${active.pickupQrCode}. Secret Delivery PIN: ${active.deliveryPin} — share ONLY upon handover!`
+      : "Student Food AI: Test SMS from +1 737-250-8034. Your student surplus food verification PIN is 4829.";
+    setSmsBusy(true);
+    const res = await sendTwilioSms(phone, body);
+    setSmsBusy(false);
+    if (res.ok && !res.simulated) {
+      showToast(`SMS sent to ${phone}! (SID: ${res.messageSid ?? "ok"})`);
+      setTranscript((prev) => [
+        ...prev,
+        { speaker: "tool", text: `Twilio SMS sent -> ${phone} (${res.messageSid ?? "ok"})` },
+      ]);
+    } else if (res.ok && res.simulated) {
+      showToast(`Simulated SMS to ${phone} (configure TWILIO_* on Render for live delivery).`);
+    } else {
+      showToast(`SMS error: ${res.error ?? "Check Twilio trial limits or verified number."}`);
+      setTranscript((prev) => [
+        ...prev,
+        { speaker: "tool", text: `Twilio SMS error: ${res.error ?? "unknown"}` },
+      ]);
+    }
+  };
+
+  const handleSendOrderPinSms = async (order: OrderItem) => {
+    setSmsBusyOrderId(order.id);
+    const body = `Student Food AI: Order ${order.orderCode} (${order.batchTitle}). Pickup QR: ${order.pickupQrCode}. Secret PIN: ${order.deliveryPin}. Share PIN ONLY when meal arrives!`;
+    const res = await sendTwilioSms(phoneNumber.trim() || "+998200127556", body);
+    setSmsBusyOrderId(null);
+    if (res.ok && !res.simulated) {
+      showToast(`PIN SMS for ${order.orderCode} sent to ${phoneNumber}!`);
+    } else if (res.ok && res.simulated) {
+      showToast(`PIN SMS simulated for ${order.orderCode}.`);
+    } else {
+      showToast(`SMS error: ${res.error ?? "Could not send SMS"}`);
+    }
+  };
+
+  const handleRunVoice = async (overridePrompt?: string) => {
+    const prompt = (overridePrompt ?? voiceInput).trim();
     if (!prompt) return;
     setVoiceBusy(true);
     setTranscript((prev) => [...prev, { speaker: "caller", text: prompt }]);
@@ -362,7 +685,9 @@ export default function StudentFoodAIApp() {
       applyRemoteSnapshot(remote.state);
       setTranscript((prev) => [
         ...prev,
-        ...(remote.toolUsed ? [{ speaker: "tool" as const, text: `Called ${remote.toolUsed}()` }] : []),
+        ...(remote.toolUsed
+          ? [{ speaker: "tool" as const, text: `Called ${remote.toolUsed}()` }]
+          : []),
         { speaker: "ai", text: remote.replyText },
       ]);
       if (audioEnabled) speakText(remote.replyText);
@@ -376,9 +701,11 @@ export default function StudentFoodAIApp() {
     if (voiceRole === "restaurant") {
       const qtyMatch = prompt.match(/(\d+)/);
       const qty = qtyMatch ? Number(qtyMatch[1]) : 8;
-      addBatch({
+      await addBatch({
         restaurantId: restaurants[0]?.id ?? "rest-1",
-        title: prompt.toLowerCase().includes("samsa") ? "Tandoor Samsa Combo" : "Evening Samarkand Plov",
+        title: prompt.toLowerCase().includes("samsa")
+          ? "Tandoor Samsa Combo"
+          : "Evening Samarkand Plov",
         quantity: qty,
         originalPrice: 4.4,
         minPrice: 1.35,
@@ -390,7 +717,10 @@ export default function StudentFoodAIApp() {
       const reply = `Published ${qty} fresh surplus portions live for verified students!`;
       setTranscript((prev) => [
         ...prev,
-        { speaker: "tool", text: `publish_surplus_batch(qty=${qty}, storage='hot', allergens=['halal'])` },
+        {
+          speaker: "tool",
+          text: `publish_surplus_batch(qty=${qty}, storage='hot', allergens=['halal'])`,
+        },
         { speaker: "ai", text: reply },
       ]);
       if (audioEnabled) speakText(reply);
@@ -401,7 +731,7 @@ export default function StudentFoodAIApp() {
         : "No meals currently available.";
       setTranscript((prev) => [
         ...prev,
-        { speaker: "tool", text: "search_student_meals(max_budget=2.50)" },
+        { speaker: "tool", text: "search_student_meals(max_budget=3.00)" },
         { speaker: "ai", text: reply },
       ]);
       if (audioEnabled) speakText(reply);
@@ -410,12 +740,15 @@ export default function StudentFoodAIApp() {
       const reply = `Assigned! Scan pickup QR ${openOrder?.pickupQrCode ?? "QR-101"} first, then verify buyer's 4-digit PIN BEFORE handing over food.`;
       setTranscript((prev) => [
         ...prev,
-        { speaker: "tool", text: `accept_courier_batch(order='${openOrder?.orderCode ?? "SF-101"}')` },
+        {
+          speaker: "tool",
+          text: `accept_courier_batch(order='${openOrder?.orderCode ?? "SF-101"}')`,
+        },
         { speaker: "ai", text: reply },
       ]);
       if (audioEnabled) speakText(reply);
     } else if (orders[0]) {
-      handleFlagPinIssue(orders[0]);
+      await handleFlagPinIssue(orders[0]);
       const reply = `Safety escalation logged for ${orders[0].orderCode}. Escrow frozen while Twilio calls the buyer.`;
       setTranscript((prev) => [
         ...prev,
@@ -430,12 +763,13 @@ export default function StudentFoodAIApp() {
   return (
     <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 rounded-xl border border-emerald-500/40 bg-slate-900/95 px-4 py-3 text-sm font-medium text-emerald-300 shadow-2xl">
+        <div className="fixed bottom-5 right-5 z-50 max-w-sm rounded-xl border border-emerald-500/40 bg-slate-900/95 px-4 py-3 text-sm font-medium text-emerald-300 shadow-2xl">
           {toast}
         </div>
       )}
 
       <StudentVerifyModal
+        lang={lang}
         open={verifyOpen}
         current={verifiedStudent}
         onClose={() => setVerifyOpen(false)}
@@ -446,13 +780,11 @@ export default function StudentFoodAIApp() {
       />
 
       <CourierPledgeModal
+        lang={lang}
         open={pledgeOpen}
         alreadyAccepted={courier.agreementAccepted}
         onClose={() => setPledgeOpen(false)}
-        onAccept={() => {
-          setCourier((c) => ({ ...c, agreementAccepted: true, isOnline: true }));
-          showToast("Digital Courier Agreement signed! Runner mode enabled.");
-        }}
+        onAccept={() => void handleAcceptPledge()}
       />
 
       <Navbar
@@ -466,21 +798,34 @@ export default function StudentFoodAIApp() {
       />
 
       <VoiceSandbox
+        lang={lang}
         voiceRole={voiceRole}
         voiceInput={voiceInput}
         voiceBusy={voiceBusy}
         callBusy={callBusy}
+        smsBusy={smsBusy}
         audioEnabled={audioEnabled}
         wsConnected={wsConnected}
         transcript={transcript}
         timeShiftMin={timeShiftMin}
+        phoneNumber={phoneNumber}
+        onChangePhone={setPhoneNumber}
         onChangeRole={(r) => {
           setVoiceRole(r);
           setVoiceInput(DEFAULT_PROMPTS[r]);
         }}
         onChangeInput={setVoiceInput}
-        onRunVoice={handleRunVoice}
+        onRunVoice={(override) => void handleRunVoice(override)}
         onCallPhone={(phone) => void handleCallPhone(phone)}
+        onSendSms={(phone) => void handleSendSms(phone)}
+        onClearTranscript={() =>
+          setTranscript([
+            {
+              speaker: "ai",
+              text: "Transcript cleared. Try a Quick Demo chip or type your next voice prompt!",
+            },
+          ])
+        }
         onToggleAudio={() => setAudioEnabled((a) => !a)}
         onChangeTimeShift={setTimeShiftMin}
         onNotify={showToast}
@@ -489,61 +834,54 @@ export default function StudentFoodAIApp() {
       {activeTab === "student" && (
         <StudentMarketplace
           batches={pricedBatches}
+          orders={orders}
           lang={lang}
           ownContainer={ownContainer}
           courierOnline={courier.isOnline}
+          smsBusyOrderId={smsBusyOrderId}
           onToggleContainer={setOwnContainer}
-          onReserve={handleReserve}
+          onReserve={(id, mode) => void handleReserve(id, mode)}
+          onSendOrderPinSms={(order) => void handleSendOrderPinSms(order)}
         />
       )}
 
       {activeTab === "restaurant" && (
         <RestaurantPortal
+          lang={lang}
           restaurants={restaurants}
-          onPublishManual={(payload) => addBatch({ ...payload, sourceChannel: "merchant_web" })}
+          busy={publishBusy}
+          onPublishManual={(payload) => void addBatch({ ...payload, sourceChannel: "merchant_web" })}
         />
       )}
 
       {activeTab === "courier" && (
         <CourierPortal
+          lang={lang}
           courier={courier}
           orders={orders}
           onOpenPledge={() => setPledgeOpen(true)}
-          onToggleOnline={() => {
-            if (!courier.agreementAccepted) {
-              setPledgeOpen(true);
-              return;
-            }
-            if (!courier.isOnline && !isAccountUnlocked(courier.suspendedUntil, courier.unpaidDebtUsd)) {
-              showToast("Account locked: BOTH 6-month suspension expiry and debt repayment are required.");
-              return;
-            }
-            setCourier((c) => ({ ...c, isOnline: !c.isOnline }));
-          }}
-          onSimulateBreach={() => {
-            setCourier((c) => ({
-              ...c,
-              suspendedUntil: new Date(Date.now() + 180 * 86400 * 1000).toISOString(),
-              unpaidDebtUsd: 4.5,
-              isOnline: false,
-            }));
-            showToast("Simulated breach: 6-month suspension + $4.50 debt applied.");
-          }}
-          onPayDebt={() => {
-            setCourier((c) => ({ ...c, unpaidDebtUsd: 0 }));
-            showToast("Debt settled ($0.00). Account stays locked until 6-month timer expires.");
-          }}
-          onResetLock={() => {
-            setCourier((c) => ({ ...c, suspendedUntil: null, unpaidDebtUsd: 0, isOnline: true }));
-            showToast("Demo account restored to active state.");
-          }}
-          onPickupQr={handlePickupQr}
-          onVerifyPin={handleVerifyPin}
-          onFlagPinIssue={handleFlagPinIssue}
+          onToggleOnline={() => void handleToggleOnline()}
+          onSimulateBreach={() => void handleSimulateBreach()}
+          onPayDebt={() => void handlePayDebt()}
+          onResetLock={() => void handleResetLock()}
+          onPickupQr={(orderId) => void handlePickupQr(orderId)}
+          onVerifyPin={(order, pin) => void handleVerifyPin(order, pin)}
+          onFlagPinIssue={(order) => void handleFlagPinIssue(order)}
         />
       )}
 
-      {activeTab === "admin" && <AdminDashboard impact={impact} disputes={disputes} />}
+      {activeTab === "admin" && (
+        <AdminDashboard
+          lang={lang}
+          impact={impact}
+          disputes={disputes}
+          voiceLogs={voiceLogs}
+          auditLogs={auditLogs}
+          resetBusy={resetBusy}
+          onResolveDispute={(id, decision) => void handleResolveDispute(id, decision)}
+          onResetDemo={() => void handleResetDemo()}
+        />
+      )}
     </div>
   );
 }

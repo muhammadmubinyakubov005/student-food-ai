@@ -107,3 +107,23 @@ export interface ImpactMetrics {
   totalRestaurantRecoveredUsd: number;
   totalCourierEarningsUsd: number;
 }
+
+export interface VoiceLogItem {
+  id: string;
+  role: VoiceRole;
+  direction: "inbound" | "outbound" | "browser_sandbox";
+  callerLabel: string;
+  summary: string;
+  toolCallName?: string;
+  transcript: VoiceTranscriptEntry[];
+  createdAt: string;
+}
+
+export interface AuditLogItem {
+  id: string;
+  action: string;
+  entityType: string;
+  entityId: string;
+  detail: string;
+  createdAt: string;
+}

@@ -133,11 +133,39 @@ export interface AuditLogRecord {
   createdAt: string;
 }
 
-const now = Date.now();
-const mins = (m: number) => new Date(now + m * 60_000).toISOString();
+const SEARCH_STOP_WORDS = new Set([
+  "meal",
+  "meals",
+  "food",
+  "dish",
+  "dishes",
+  "option",
+  "options",
+  "available",
+  "under",
+  "near",
+  "campus",
+  "cheap",
+  "discount",
+  "evening",
+  "tonight",
+  "please",
+  "any",
+  "a",
+  "the",
+  "for",
+  "me",
+  "i",
+  "want",
+  "need",
+  "find",
+]);
 
-class LiveCampusStore {
-  restaurants: RestaurantRecord[] = [
+function buildSeedState() {
+  const now = Date.now();
+  const mins = (m: number) => new Date(now + m * 60_000).toISOString();
+
+  const restaurants: RestaurantRecord[] = [
     {
       id: "rest-1",
       name: "Central Choyxona",
@@ -182,7 +210,7 @@ class LiveCampusStore {
     },
   ];
 
-  batches: FoodBatchRecord[] = [
+  const batches: FoodBatchRecord[] = [
     {
       id: "batch-1",
       restaurantId: "rest-1",
@@ -265,7 +293,7 @@ class LiveCampusStore {
     },
   ];
 
-  couriers: CourierRecord[] = [
+  const couriers: CourierRecord[] = [
     {
       id: "cour-1",
       name: "Madina Aliyeva",
@@ -306,7 +334,7 @@ class LiveCampusStore {
     },
   ];
 
-  orders: OrderRecord[] = [
+  const orders: OrderRecord[] = [
     {
       id: "ord-101",
       orderCode: "SF-101",
@@ -337,14 +365,15 @@ class LiveCampusStore {
     },
   ];
 
-  disputes: DisputeRecord[] = [
+  const disputes: DisputeRecord[] = [
     {
       id: "dsp-1",
       orderId: "ord-990",
       orderCode: "SF-099",
       targetRole: "restaurant",
       category: "food_quality",
-      description: "Cluster alert: 4 new accounts from the same IP submitted 1-star ratings on Dorm Cafe Express; 7 independent buyers marked Fresh.",
+      description:
+        "Cluster alert: 4 new accounts from the same IP submitted 1-star ratings on Dorm Cafe Express; 7 independent buyers marked Fresh.",
       trustWeightUsed: 0.1,
       collusionFlag: true,
       crossBuyerFreshYes: 7,
@@ -355,7 +384,7 @@ class LiveCampusStore {
     },
   ];
 
-  voiceLogs: VoiceLogRecord[] = [
+  const voiceLogs: VoiceLogRecord[] = [
     {
       id: "vl-1",
       role: "restaurant",
@@ -364,15 +393,24 @@ class LiveCampusStore {
       summary: "Published 12 portions of Samarkand Plov via Voice AI",
       toolCallName: "publish_surplus_batch",
       transcript: [
-        { speaker: "caller", text: "We have 12 portions of Samarkand plov left, hot and halal, closing in 95 minutes." },
-        { speaker: "tool", text: "publish_surplus_batch(title='Evening Samarkand Plov', qty=12, storage='hot', allergens=['halal'])" },
-        { speaker: "ai", text: "Done! I priced it dynamically starting at $1.95 (57% off) with a $1.35 safety floor and published it live for verified students." },
+        {
+          speaker: "caller",
+          text: "We have 12 portions of Samarkand plov left, hot and halal, closing in 95 minutes.",
+        },
+        {
+          speaker: "tool",
+          text: "publish_surplus_batch(title='Evening Samarkand Plov', qty=12, storage='hot', allergens=['halal'])",
+        },
+        {
+          speaker: "ai",
+          text: "Done! I priced it dynamically starting at $1.95 (57% off) with a $1.35 safety floor and published it live for verified students.",
+        },
       ],
       createdAt: mins(-30),
     },
   ];
 
-  auditLogs: AuditLogRecord[] = [
+  const auditLogs: AuditLogRecord[] = [
     {
       id: "aud-1",
       action: "BATCH_PUBLISHED",
@@ -383,7 +421,7 @@ class LiveCampusStore {
     },
   ];
 
-  impact = {
+  const impact = {
     totalMealsRescued: 312,
     totalFoodKgRescued: 146.4,
     totalCo2KgPrevented: 368.9,
@@ -391,6 +429,60 @@ class LiveCampusStore {
     totalRestaurantRecoveredUsd: 1355.9,
     totalCourierEarningsUsd: 214.8,
   };
+
+  return { restaurants, batches, couriers, orders, disputes, voiceLogs, auditLogs, impact };
+}
+
+class LiveCampusStore {
+  restaurants: RestaurantRecord[] = [];
+  batches: FoodBatchRecord[] = [];
+  couriers: CourierRecord[] = [];
+  orders: OrderRecord[] = [];
+  disputes: DisputeRecord[] = [];
+  voiceLogs: VoiceLogRecord[] = [];
+  auditLogs: AuditLogRecord[] = [];
+  impact = buildSeedState().impact;
+
+  constructor() {
+    this.hydrateFromSeed();
+  }
+
+  private hydrateFromSeed() {
+    const seed = buildSeedState();
+    this.restaurants = seed.restaurants;
+    this.batches = seed.batches;
+    this.couriers = seed.couriers;
+    this.orders = seed.orders;
+    this.disputes = seed.disputes;
+    this.voiceLogs = seed.voiceLogs;
+    this.auditLogs = seed.auditLogs;
+    this.impact = seed.impact;
+  }
+
+  private ensureFreshDemoWindow() {
+    const now = Date.now();
+    const seedIds = new Set(["batch-1", "batch-2", "batch-3", "batch-4"]);
+    const anyActiveHasTime = this.batches.some(
+      (b) => b.status === "active" && b.remainingQty > 0 && new Date(b.pickupWindowEnd).getTime() > now + 60_000
+    );
+    if (anyActiveHasTime) return;
+
+    const freshDefaults: Record<string, { windowMin: number; expireMin: number; cookedAgoMin: number }> = {
+      "batch-1": { windowMin: 95, expireMin: 120, cookedAgoMin: 85 },
+      "batch-2": { windowMin: 110, expireMin: 180, cookedAgoMin: 60 },
+      "batch-3": { windowMin: 60, expireMin: 240, cookedAgoMin: 110 },
+      "batch-4": { windowMin: 28, expireMin: 110, cookedAgoMin: 45 },
+    };
+
+    for (const b of this.batches) {
+      if (seedIds.has(b.id) && b.status === "active" && b.remainingQty > 0) {
+        const d = freshDefaults[b.id];
+        b.cookedAt = new Date(now - d.cookedAgoMin * 60_000).toISOString();
+        b.pickupWindowEnd = new Date(now + d.windowMin * 60_000).toISOString();
+        b.expiresAt = new Date(now + d.expireMin * 60_000).toISOString();
+      }
+    }
+  }
 
   private addAudit(action: string, entityType: string, entityId: string, detail: string) {
     this.auditLogs.unshift({
@@ -404,6 +496,7 @@ class LiveCampusStore {
   }
 
   getEnrichedBatches() {
+    this.ensureFreshDemoWindow();
     return this.batches.map((b) => {
       const restaurant = this.restaurants.find((r) => r.id === b.restaurantId);
       const minutesLeft = Math.max(0, Math.round((new Date(b.pickupWindowEnd).getTime() - Date.now()) / 60_000));
@@ -418,6 +511,8 @@ class LiveCampusStore {
       return {
         ...b,
         restaurantName: restaurant?.name ?? "Campus Partner",
+        category: restaurant?.category ?? "",
+        campusZone: restaurant?.campusZone ?? "",
         distanceKm: restaurant?.distanceKm ?? 0.4,
         walkMinutes: restaurant?.walkMinutes ?? 5,
         freshnessScore: restaurant?.freshnessScore ?? 98,
@@ -438,10 +533,12 @@ class LiveCampusStore {
       })),
       orders: this.orders,
       disputes: this.disputes,
-      voiceLogs: this.voiceLogs,
-      auditLogs: this.auditLogs.slice(0, 20),
+      voiceLogs: this.voiceLogs.slice(0, 30),
+      auditLogs: this.auditLogs.slice(0, 40),
       impact: this.impact,
-      onlineCourierCount: this.couriers.filter((c) => c.isOnline && isAccountUnlocked(c.suspendedUntil, c.unpaidDebtUsd).unlocked).length,
+      onlineCourierCount: this.couriers.filter(
+        (c) => c.isOnline && isAccountUnlocked(c.suspendedUntil, c.unpaidDebtUsd).unlocked
+      ).length,
     };
   }
 
@@ -486,11 +583,34 @@ class LiveCampusStore {
   }
 
   searchMeals(maxBudgetUsd = 5, query = "") {
-    const q = query.trim().toLowerCase();
-    return this.getEnrichedBatches()
-      .filter((b) => b.status === "active" && b.remainingQty > 0 && b.currentPrice <= maxBudgetUsd)
-      .filter((b) => !q || b.title.toLowerCase().includes(q) || b.restaurantName.toLowerCase().includes(q))
+    const budget = Number.isFinite(maxBudgetUsd) && maxBudgetUsd > 0 ? maxBudgetUsd : 5;
+    const candidates = this.getEnrichedBatches()
+      .filter((b) => b.status === "active" && b.remainingQty > 0 && b.currentPrice <= budget)
       .sort((a, b) => a.currentPrice - b.currentPrice);
+
+    const tokens = query
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((tok) => tok.length > 1 && !SEARCH_STOP_WORDS.has(tok));
+
+    if (tokens.length === 0) {
+      return candidates;
+    }
+
+    const haystack = (b: (typeof candidates)[number]) =>
+      `${b.title} ${b.restaurantName} ${b.storageType} ${b.allergens.join(" ")} ${b.category} ${b.campusZone}`.toLowerCase();
+
+    const allMatch = candidates.filter((b) => {
+      const text = haystack(b);
+      return tokens.every((tok) => text.includes(tok));
+    });
+    if (allMatch.length > 0) return allMatch;
+
+    const anyMatch = candidates.filter((b) => {
+      const text = haystack(b);
+      return tokens.some((tok) => text.includes(tok));
+    });
+    return anyMatch;
   }
 
   createOrder(params: {
@@ -569,6 +689,9 @@ class LiveCampusStore {
   verifyDeliveryPin(orderId: string, pin: string) {
     const order = this.orders.find((o) => o.id === orderId || o.orderCode === orderId);
     if (!order) throw new Error("Order not found");
+    if (order.status === "delivered") {
+      throw new Error("Order is already delivered.");
+    }
     if (order.deliveryPin !== pin.trim()) {
       throw new Error("Invalid 4-digit Delivery PIN. Golden Rule: never hand over without matching PIN.");
     }
@@ -650,7 +773,105 @@ class LiveCampusStore {
     const access = isAccountUnlocked(courier.suspendedUntil, courier.unpaidDebtUsd);
     if (!courier.isOnline && !access.unlocked) throw new Error(access.reason);
     courier.isOnline = !courier.isOnline;
+    this.addAudit(
+      "COURIER_STATUS_CHANGED",
+      "courier",
+      courier.id,
+      `${courier.name} switched to ${courier.isOnline ? "ONLINE" : "OFFLINE"}.`
+    );
     return courier;
+  }
+
+  signCourierAgreement(courierId: string) {
+    const courier = this.couriers.find((c) => c.id === courierId);
+    if (!courier) throw new Error("Courier not found");
+    courier.agreementAcceptedAt = new Date().toISOString();
+    const access = isAccountUnlocked(courier.suspendedUntil, courier.unpaidDebtUsd);
+    if (access.unlocked) {
+      courier.isOnline = true;
+    }
+    this.addAudit("COURIER_PLEDGE_SIGNED", "courier", courier.id, `${courier.name} signed the Digital Courier Agreement.`);
+    return courier;
+  }
+
+  simulateCourierBreach(courierId: string, debtUsd = 4.5) {
+    const courier = this.couriers.find((c) => c.id === courierId);
+    if (!courier) throw new Error("Courier not found");
+    courier.suspendedUntil = new Date(Date.now() + 180 * 86_400_000).toISOString();
+    courier.unpaidDebtUsd = Math.max(0, Number(debtUsd.toFixed(2)));
+    courier.isOnline = false;
+    this.addAudit(
+      "DUAL_LOCK_APPLIED",
+      "courier",
+      courier.id,
+      `6-month suspension + $${courier.unpaidDebtUsd.toFixed(2)} meal debt applied to ${courier.name}.`
+    );
+    return courier;
+  }
+
+  payCourierDebt(courierId: string) {
+    const courier = this.couriers.find((c) => c.id === courierId);
+    if (!courier) throw new Error("Courier not found");
+    const paid = courier.unpaidDebtUsd;
+    courier.unpaidDebtUsd = 0;
+    this.addAudit(
+      "COURIER_DEBT_PAID",
+      "courier",
+      courier.id,
+      `${courier.name} settled $${paid.toFixed(2)} debt. Account remains locked if 6-month timer is active.`
+    );
+    return courier;
+  }
+
+  resetCourierLock(courierId: string) {
+    const courier = this.couriers.find((c) => c.id === courierId);
+    if (!courier) throw new Error("Courier not found");
+    courier.suspendedUntil = null;
+    courier.unpaidDebtUsd = 0;
+    courier.isOnline = true;
+    this.addAudit("COURIER_LOCK_RESET", "courier", courier.id, `Demo lock cleared for ${courier.name}.`);
+    return courier;
+  }
+
+  resolveDispute(disputeId: string, decision: "dismiss" | "approve_appeal" | "uphold") {
+    const dispute = this.disputes.find((d) => d.id === disputeId);
+    if (!dispute) throw new Error("Dispute not found");
+
+    if (decision === "dismiss") {
+      dispute.status = "dismissed";
+      dispute.appealState = "rejected";
+    } else if (decision === "approve_appeal") {
+      dispute.status = "dismissed";
+      dispute.appealState = "approved";
+    } else {
+      dispute.status = "upheld";
+      dispute.appealState = "rejected";
+    }
+
+    const linkedOrder = this.orders.find((o) => o.id === dispute.orderId || o.orderCode === dispute.orderCode);
+    if (linkedOrder) {
+      if (decision === "uphold") {
+        linkedOrder.status = "refunded";
+        linkedOrder.escrowStatus = "refunded";
+      } else {
+        linkedOrder.status = "delivered";
+        linkedOrder.escrowStatus = "released";
+      }
+    }
+
+    this.addAudit(
+      "DISPUTE_RESOLVED",
+      "dispute",
+      dispute.id,
+      `${dispute.orderCode} resolved as ${decision} (status=${dispute.status}, appeal=${dispute.appealState}).`
+    );
+    return dispute;
+  }
+
+  resetDemo() {
+    this.hydrateFromSeed();
+    this.addAudit("DEMO_RESET", "system", "demo", "Pilot state restored to fresh initial dataset.");
+    return this.getSnapshot();
   }
 
   addVoiceLog(log: Omit<VoiceLogRecord, "id" | "createdAt">) {
@@ -660,6 +881,9 @@ class LiveCampusStore {
       createdAt: new Date().toISOString(),
     };
     this.voiceLogs.unshift(entry);
+    if (this.voiceLogs.length > 30) {
+      this.voiceLogs.length = 30;
+    }
     return entry;
   }
 }

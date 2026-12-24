@@ -1,4 +1,15 @@
-import { FoodBatch, ImpactMetrics, OrderItem, StorageType, VoiceRole } from "./types";
+import {
+  AuditLogItem,
+  CourierProfile,
+  DisputeCase,
+  FoodBatch,
+  ImpactMetrics,
+  OrderItem,
+  Restaurant,
+  StorageType,
+  VoiceLogItem,
+  VoiceRole,
+} from "./types";
 
 const VOICE_SERVER_URL = (
   process.env.NEXT_PUBLIC_VOICE_SERVER_URL ?? "http://localhost:8080"
@@ -50,10 +61,39 @@ export interface RawRemoteOrder {
   pinIssueFlagged: boolean;
 }
 
+export interface RawRemoteCourier {
+  id: string;
+  name: string;
+  studentIdCode: string;
+  dormName: string;
+  isOnline: boolean;
+  transportMode: "walk" | "bike";
+  trustTier: number;
+  maxBatchSize: number;
+  completedDeliveries: number;
+  ratingAvg: number;
+  agreementAcceptedAt: string | null;
+  rollingReserveUsd: number;
+  totalEarningsUsd: number;
+  suspendedUntil: string | null;
+  unpaidDebtUsd: number;
+}
+
 export interface RemoteSnapshot {
+  restaurants?: Restaurant[];
   batches?: RawRemoteBatch[];
+  couriers?: RawRemoteCourier[];
   orders?: RawRemoteOrder[];
+  disputes?: DisputeCase[];
+  voiceLogs?: VoiceLogItem[];
+  auditLogs?: AuditLogItem[];
   impact?: ImpactMetrics;
+}
+
+export interface ApiResult<T> {
+  ok: boolean;
+  data?: T;
+  error?: string;
 }
 
 export interface SimulateVoiceResponse {
@@ -67,6 +107,13 @@ export interface OutboundCallResponse {
   ok: boolean;
   simulated?: boolean;
   callSid?: string;
+  error?: string;
+}
+
+export interface SmsResponse {
+  ok: boolean;
+  simulated?: boolean;
+  messageSid?: string;
   error?: string;
 }
 
@@ -126,50 +173,224 @@ export function mapRemoteOrders(raw: RawRemoteOrder[]): OrderItem[] {
   }));
 }
 
+export function mapRemoteCourier(raw: RawRemoteCourier): CourierProfile {
+  return {
+    id: raw.id,
+    name: raw.name,
+    studentIdCode: raw.studentIdCode,
+    dormName: raw.dormName,
+    isOnline: Boolean(raw.isOnline),
+    transportMode: raw.transportMode,
+    trustTier: raw.trustTier,
+    maxBatchSize: raw.maxBatchSize,
+    completedDeliveries: raw.completedDeliveries,
+    ratingAvg: Number(raw.ratingAvg),
+    agreementAccepted: Boolean(raw.agreementAcceptedAt),
+    rollingReserveUsd: Number(raw.rollingReserveUsd),
+    totalEarningsUsd: Number(raw.totalEarningsUsd),
+    suspendedUntil: raw.suspendedUntil,
+    unpaidDebtUsd: Number(raw.unpaidDebtUsd),
+  };
+}
+
 export function getDashboardWsUrl(): string {
   return `${VOICE_SERVER_URL.replace(/^http/, "ws")}/ws/dashboard`;
+}
+
+async function fetchJson<T>(
+  path: string,
+  options?: RequestInit,
+  timeoutMs = 8000
+): Promise<ApiResult<T>> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(`${VOICE_SERVER_URL}${path}`, {
+      ...options,
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        ...(options?.headers ?? {}),
+      },
+    });
+    const text = await resp.text();
+    const json = text ? (JSON.parse(text) as T & { error?: string }) : undefined;
+    if (!resp.ok) {
+      return {
+        ok: false,
+        error: json?.error ?? `HTTP ${resp.status}`,
+      };
+    }
+    return { ok: true, data: json };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Network error",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function fetchRemoteState(): Promise<RemoteSnapshot | null> {
+  const res = await fetchJson<RemoteSnapshot>("/api/state", { method: "GET" });
+  return res.ok ? res.data ?? null : null;
+}
+
+export async function publishRemoteBatch(payload: {
+  restaurantId: string;
+  title: string;
+  quantity: number;
+  originalPrice: number;
+  minPrice: number;
+  minutesUntilClose: number;
+  storageType: StorageType;
+  allergens: string[];
+  sourceChannel: "voice_ai" | "merchant_web";
+}): Promise<ApiResult<{ id: string; state?: RemoteSnapshot }>> {
+  return fetchJson("/api/batches", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function createRemoteOrder(payload: {
+  batchId: string;
+  quantity?: number;
+  studentName: string;
+  studentDorm: string;
+  fulfillmentMode: "self_pickup" | "student_delivery";
+  bringOwnContainer: boolean;
+  sourceChannel?: "web" | "voice_ai";
+}): Promise<ApiResult<RawRemoteOrder & { state?: RemoteSnapshot }>> {
+  return fetchJson("/api/orders", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function confirmRemotePickup(
+  orderId: string
+): Promise<ApiResult<RawRemoteOrder & { state?: RemoteSnapshot }>> {
+  return fetchJson(`/api/orders/${encodeURIComponent(orderId)}/pickup`, {
+    method: "POST",
+  });
+}
+
+export async function verifyRemoteDeliveryPin(
+  orderId: string,
+  pin: string
+): Promise<ApiResult<RawRemoteOrder & { state?: RemoteSnapshot }>> {
+  return fetchJson(`/api/orders/${encodeURIComponent(orderId)}/deliver`, {
+    method: "POST",
+    body: JSON.stringify({ pin }),
+  });
+}
+
+export async function flagRemotePinIssue(
+  orderId: string
+): Promise<ApiResult<RawRemoteOrder & { state?: RemoteSnapshot }>> {
+  return fetchJson(`/api/orders/${encodeURIComponent(orderId)}/pin-issue`, {
+    method: "POST",
+  });
+}
+
+export async function toggleRemoteCourier(
+  courierId: string
+): Promise<ApiResult<RawRemoteCourier & { state?: RemoteSnapshot }>> {
+  return fetchJson(`/api/couriers/${encodeURIComponent(courierId)}/toggle`, {
+    method: "POST",
+  });
+}
+
+export async function signRemoteCourierAgreement(
+  courierId: string
+): Promise<ApiResult<RawRemoteCourier & { state?: RemoteSnapshot }>> {
+  return fetchJson(`/api/couriers/${encodeURIComponent(courierId)}/agreement`, {
+    method: "POST",
+  });
+}
+
+export async function simulateRemoteCourierBreach(
+  courierId: string,
+  debtUsd = 4.5
+): Promise<ApiResult<RawRemoteCourier & { state?: RemoteSnapshot }>> {
+  return fetchJson(`/api/couriers/${encodeURIComponent(courierId)}/breach`, {
+    method: "POST",
+    body: JSON.stringify({ debtUsd }),
+  });
+}
+
+export async function payRemoteCourierDebt(
+  courierId: string
+): Promise<ApiResult<RawRemoteCourier & { state?: RemoteSnapshot }>> {
+  return fetchJson(`/api/couriers/${encodeURIComponent(courierId)}/pay-debt`, {
+    method: "POST",
+  });
+}
+
+export async function resetRemoteCourierLock(
+  courierId: string
+): Promise<ApiResult<RawRemoteCourier & { state?: RemoteSnapshot }>> {
+  return fetchJson(`/api/couriers/${encodeURIComponent(courierId)}/reset-lock`, {
+    method: "POST",
+  });
+}
+
+export async function resolveRemoteDispute(
+  disputeId: string,
+  decision: "dismiss" | "approve_appeal" | "uphold"
+): Promise<ApiResult<DisputeCase & { state?: RemoteSnapshot }>> {
+  return fetchJson(`/api/disputes/${encodeURIComponent(disputeId)}/resolve`, {
+    method: "POST",
+    body: JSON.stringify({ decision }),
+  });
+}
+
+export async function resetRemoteDemo(): Promise<ApiResult<{ ok: boolean; state?: RemoteSnapshot }>> {
+  return fetchJson("/api/demo/reset", { method: "POST" });
 }
 
 export async function simulateVoiceTurn(
   role: VoiceRole,
   prompt: string
 ): Promise<SimulateVoiceResponse | null> {
-  try {
-    const resp = await fetch(`${VOICE_SERVER_URL}/api/voice/simulate`, {
+  const res = await fetchJson<SimulateVoiceResponse>(
+    "/api/voice/simulate",
+    {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ role, prompt }),
-    });
-    if (!resp.ok) return null;
-    return (await resp.json()) as SimulateVoiceResponse;
-  } catch {
-    return null;
-  }
+    },
+    18000
+  );
+  return res.ok ? res.data ?? null : null;
 }
 
 export async function triggerOutboundCall(
   to: string,
   role: VoiceRole
 ): Promise<OutboundCallResponse> {
-  try {
-    const resp = await fetch(`${VOICE_SERVER_URL}/twilio/outbound`, {
+  const res = await fetchJson<{ simulated?: boolean; callSid?: string }>(
+    "/twilio/outbound",
+    {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ to, role, mode: "gather" }),
-    });
-    const data = (await resp.json()) as {
-      simulated?: boolean;
-      callSid?: string;
-      error?: string;
-    };
-    if (!resp.ok) {
-      return { ok: false, error: data.error ?? `HTTP ${resp.status}` };
-    }
-    return { ok: true, simulated: data.simulated, callSid: data.callSid };
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : "Network error calling voice server",
-    };
-  }
+    },
+    12000
+  );
+  if (!res.ok) return { ok: false, error: res.error };
+  return { ok: true, simulated: res.data?.simulated, callSid: res.data?.callSid };
+}
+
+export async function sendTwilioSms(to: string, body: string): Promise<SmsResponse> {
+  const res = await fetchJson<{ simulated?: boolean; messageSid?: string }>(
+    "/twilio/sms",
+    {
+      method: "POST",
+      body: JSON.stringify({ to, body }),
+    },
+    12000
+  );
+  if (!res.ok) return { ok: false, error: res.error };
+  return { ok: true, simulated: res.data?.simulated, messageSid: res.data?.messageSid };
 }

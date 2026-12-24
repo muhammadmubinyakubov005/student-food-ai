@@ -3,30 +3,31 @@
 // Keep all secrets strictly on the server (never expose to browser clients).
 // ============================================================================
 
-const port = Number(process.env.PORT ?? 8080);
-const publicUrl = (process.env.PUBLIC_URL ?? `http://localhost:${port}`).replace(/\/$/, "");
+const port = Number((process.env.PORT ?? "8080").trim()) || 8080;
+const publicUrl = (process.env.PUBLIC_URL ?? `http://localhost:${port}`).trim().replace(/\/$/, "");
+const geminiApiKey = (process.env.GEMINI_API_KEY ?? "").trim();
+const geminiModel = (process.env.GEMINI_MODEL ?? "gemini-3.5-flash-lite").trim() || "gemini-3.5-flash-lite";
+const twilioAccountSid = (process.env.TWILIO_ACCOUNT_SID ?? "").trim();
+const twilioAuthToken = (process.env.TWILIO_AUTH_TOKEN ?? "").trim();
+const twilioPhoneNumber = (process.env.TWILIO_PHONE_NUMBER ?? "").trim();
+const supabaseUrl = (process.env.SUPABASE_URL ?? "").trim();
+const supabaseServiceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY ?? "").trim();
 
 export const config = {
   port,
   publicUrl,
   wsUrl: publicUrl.replace(/^http/, "ws"),
-  geminiApiKey: process.env.GEMINI_API_KEY ?? "",
-  geminiModel: process.env.GEMINI_MODEL ?? "gemini-3.5-flash-lite",
+  geminiApiKey,
+  geminiModel,
   twilio: {
-    accountSid: process.env.TWILIO_ACCOUNT_SID ?? "",
-    authToken: process.env.TWILIO_AUTH_TOKEN ?? "",
-    phoneNumber: process.env.TWILIO_PHONE_NUMBER ?? "",
-    isConfigured: Boolean(
-      process.env.TWILIO_ACCOUNT_SID &&
-        process.env.TWILIO_AUTH_TOKEN &&
-        process.env.TWILIO_PHONE_NUMBER
-    ),
+    accountSid: twilioAccountSid,
+    authToken: twilioAuthToken,
+    phoneNumber: twilioPhoneNumber,
+    isConfigured: Boolean(twilioAccountSid && twilioAuthToken && twilioPhoneNumber),
   },
   supabase: {
-    url: process.env.SUPABASE_URL ?? "",
-    serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY ?? "",
-    isConfigured: Boolean(
-      process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
-    ),
+    url: supabaseUrl,
+    serviceRoleKey: supabaseServiceRoleKey,
+    isConfigured: Boolean(supabaseUrl && supabaseServiceRoleKey),
   },
 } as const;

@@ -34,7 +34,7 @@ export function createApiRouter(broadcastState: () => void): Router {
         sourceChannel: req.body.sourceChannel ?? "merchant_web",
       });
       broadcastState();
-      res.status(201).json(batch);
+      res.status(201).json({ ...batch, state: store.getSnapshot() });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Failed to publish batch" });
     }
@@ -44,7 +44,7 @@ export function createApiRouter(broadcastState: () => void): Router {
     try {
       const order = store.createOrder(req.body);
       broadcastState();
-      res.status(201).json(order);
+      res.status(201).json({ ...order, state: store.getSnapshot() });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Failed to create order" });
     }
@@ -54,7 +54,7 @@ export function createApiRouter(broadcastState: () => void): Router {
     try {
       const order = store.confirmPickupQr(req.params.id);
       broadcastState();
-      res.json(order);
+      res.json({ ...order, state: store.getSnapshot() });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Pickup QR failed" });
     }
@@ -64,7 +64,7 @@ export function createApiRouter(broadcastState: () => void): Router {
     try {
       const order = store.verifyDeliveryPin(req.params.id, String(req.body.pin ?? ""));
       broadcastState();
-      res.json(order);
+      res.json({ ...order, state: store.getSnapshot() });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Delivery PIN failed" });
     }
@@ -74,7 +74,7 @@ export function createApiRouter(broadcastState: () => void): Router {
     try {
       const order = store.flagPinIssue(req.params.id);
       broadcastState();
-      res.json(order);
+      res.json({ ...order, state: store.getSnapshot() });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "PIN issue escalation failed" });
     }
@@ -84,10 +84,72 @@ export function createApiRouter(broadcastState: () => void): Router {
     try {
       const courier = store.toggleCourierOnline(req.params.id);
       broadcastState();
-      res.json(courier);
+      res.json({ ...courier, state: store.getSnapshot() });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Could not toggle courier status" });
     }
+  });
+
+  router.post("/api/couriers/:id/agreement", (req, res) => {
+    try {
+      const courier = store.signCourierAgreement(req.params.id);
+      broadcastState();
+      res.json({ ...courier, state: store.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Could not sign courier agreement" });
+    }
+  });
+
+  router.post("/api/couriers/:id/breach", (req, res) => {
+    try {
+      const debtUsd = Number(req.body?.debtUsd ?? 4.5);
+      const courier = store.simulateCourierBreach(req.params.id, Number.isFinite(debtUsd) ? debtUsd : 4.5);
+      broadcastState();
+      res.json({ ...courier, state: store.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Could not simulate courier breach" });
+    }
+  });
+
+  router.post("/api/couriers/:id/pay-debt", (req, res) => {
+    try {
+      const courier = store.payCourierDebt(req.params.id);
+      broadcastState();
+      res.json({ ...courier, state: store.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Could not settle courier debt" });
+    }
+  });
+
+  router.post("/api/couriers/:id/reset-lock", (req, res) => {
+    try {
+      const courier = store.resetCourierLock(req.params.id);
+      broadcastState();
+      res.json({ ...courier, state: store.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Could not reset courier lock" });
+    }
+  });
+
+  router.post("/api/disputes/:id/resolve", (req, res) => {
+    const decision = String(req.body?.decision ?? "");
+    if (decision !== "dismiss" && decision !== "approve_appeal" && decision !== "uphold") {
+      res.status(400).json({ error: "decision must be 'dismiss', 'approve_appeal', or 'uphold'" });
+      return;
+    }
+    try {
+      const dispute = store.resolveDispute(req.params.id, decision);
+      broadcastState();
+      res.json({ ...dispute, state: store.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Could not resolve dispute" });
+    }
+  });
+
+  router.post("/api/demo/reset", (_req, res) => {
+    const snapshot = store.resetDemo();
+    broadcastState();
+    res.json({ ok: true, state: snapshot });
   });
 
   router.post("/api/voice/simulate", async (req, res) => {

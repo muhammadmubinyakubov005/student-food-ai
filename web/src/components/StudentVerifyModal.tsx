@@ -1,7 +1,8 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { CheckCircle2, GraduationCap, X } from "lucide-react";
+import { I18N, Lang } from "@/lib/i18n";
 
 export interface VerifiedStudentInfo {
   fullName: string;
@@ -12,13 +13,21 @@ export interface VerifiedStudentInfo {
 }
 
 interface StudentVerifyModalProps {
+  lang: Lang;
   open: boolean;
   current: VerifiedStudentInfo | null;
   onClose: () => void;
   onVerify: (info: VerifiedStudentInfo) => void;
 }
 
-export function StudentVerifyModal({ open, current, onClose, onVerify }: StudentVerifyModalProps) {
+export function StudentVerifyModal({
+  lang,
+  open,
+  current,
+  onClose,
+  onVerify,
+}: StudentVerifyModalProps) {
+  const t = I18N[lang].verifyModal;
   const [fullName, setFullName] = useState(current?.fullName ?? "Azizbek Tursunov");
   const [university, setUniversity] = useState(
     current?.university ?? "Tashkent State University of Economics"
@@ -28,6 +37,16 @@ export function StudentVerifyModal({ open, current, onClose, onVerify }: Student
   );
   const [studentIdCode, setStudentIdCode] = useState(current?.studentIdCode ?? "TSUE-2027-0412");
   const [dormRoom, setDormRoom] = useState(current?.dormRoom ?? "Dorm #3, Room 308");
+
+  useEffect(() => {
+    if (open && current) {
+      setFullName(current.fullName);
+      setUniversity(current.university);
+      setUniversityEmail(current.universityEmail);
+      setStudentIdCode(current.studentIdCode);
+      setDormRoom(current.dormRoom);
+    }
+  }, [open, current]);
 
   if (!open) return null;
 
@@ -49,20 +68,18 @@ export function StudentVerifyModal({ open, current, onClose, onVerify }: Student
         <div className="mb-4 flex items-center justify-between">
           <div className="flex items-center gap-2 text-emerald-400">
             <GraduationCap className="h-5 w-5" />
-            <h3 className="text-base font-bold text-white">Student Verification</h3>
+            <h3 className="text-base font-bold text-white">{t.title}</h3>
           </div>
           <button type="button" onClick={onClose} className="text-slate-400 hover:text-white">
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <p className="mb-4 text-xs text-slate-400">
-          Verified student access enables 3rd-degree price discrimination so partner restaurants can offer 50–70% evening discounts without hurting daytime full-price demand.
-        </p>
+        <p className="mb-4 text-xs text-slate-400">{t.desc}</p>
 
         <form onSubmit={handleSubmit} className="space-y-3 text-xs">
           <div>
-            <label className="mb-1 block text-slate-300">Full Name</label>
+            <label className="mb-1 block text-slate-300">{t.fullName}</label>
             <input
               required
               value={fullName}
@@ -71,7 +88,7 @@ export function StudentVerifyModal({ open, current, onClose, onVerify }: Student
             />
           </div>
           <div>
-            <label className="mb-1 block text-slate-300">University</label>
+            <label className="mb-1 block text-slate-300">{t.university}</label>
             <input
               required
               value={university}
@@ -81,7 +98,7 @@ export function StudentVerifyModal({ open, current, onClose, onVerify }: Student
           </div>
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="mb-1 block text-slate-300">Student Email</label>
+              <label className="mb-1 block text-slate-300">{t.email}</label>
               <input
                 required
                 type="email"
@@ -91,7 +108,7 @@ export function StudentVerifyModal({ open, current, onClose, onVerify }: Student
               />
             </div>
             <div>
-              <label className="mb-1 block text-slate-300">Student ID Code</label>
+              <label className="mb-1 block text-slate-300">{t.studentId}</label>
               <input
                 required
                 value={studentIdCode}
@@ -101,7 +118,7 @@ export function StudentVerifyModal({ open, current, onClose, onVerify }: Student
             </div>
           </div>
           <div>
-            <label className="mb-1 block text-slate-300">Dorm &amp; Room</label>
+            <label className="mb-1 block text-slate-300">{t.dormRoom}</label>
             <input
               required
               value={dormRoom}
@@ -113,7 +130,7 @@ export function StudentVerifyModal({ open, current, onClose, onVerify }: Student
             type="submit"
             className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 py-2.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400"
           >
-            <CheckCircle2 className="h-4 w-4" /> Confirm Verified Student Access
+            <CheckCircle2 className="h-4 w-4" /> {t.submit}
           </button>
         </form>
       </div>

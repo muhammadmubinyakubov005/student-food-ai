@@ -175,9 +175,25 @@ export function createTwilioRouter(broadcastState: () => void): Router {
         from: config.twilio.phoneNumber,
         url: `${config.publicUrl}/twilio/voice?role=${encodeURIComponent(role)}&mode=${encodeURIComponent(mode)}`,
       });
+      console.log(`[Twilio] outbound initiated to=${to} role=${role} mode=${mode} sid=${call.sid}`);
+      store.addVoiceLog({
+        role,
+        direction: "outbound",
+        callerLabel: to,
+        summary: `Outbound Twilio call queued (SID: ${call.sid})`,
+        transcript: [
+          {
+            speaker: "tool",
+            text: `client.calls.create(to=${to}, role=${role}, mode=${mode}) -> ${call.sid}`,
+          },
+        ],
+      });
+      broadcastState();
       res.json({ simulated: false, callSid: call.sid });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : "Twilio outbound call failed" });
+      const msg = err instanceof Error ? err.message : "Twilio outbound call failed";
+      console.error(`[Twilio] outbound failed to=${to} role=${role}: ${msg}`);
+      res.status(500).json({ error: msg });
     }
   });
 
@@ -193,9 +209,22 @@ export function createTwilioRouter(broadcastState: () => void): Router {
     }
     try {
       const out = await sendDemoSms(to, body);
+      console.log(`[Twilio] sms ${out.simulated ? "simulated" : "sent"} to=${to} sid=${out.messageSid ?? "none"}`);
+      store.addVoiceLog({
+        role: "student",
+        direction: "outbound",
+        callerLabel: to,
+        summary: out.simulated
+          ? "Simulated SMS PIN notification"
+          : `Twilio SMS sent (SID: ${out.messageSid ?? "ok"})`,
+        transcript: [{ speaker: "ai", text: body }],
+      });
+      broadcastState();
       res.json(out);
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : "Twilio SMS failed" });
+      const msg = err instanceof Error ? err.message : "Twilio SMS failed";
+      console.error(`[Twilio] sms failed to=${to}: ${msg}`);
+      res.status(500).json({ error: msg });
     }
   });
 

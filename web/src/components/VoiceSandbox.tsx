@@ -1,22 +1,38 @@
 "use client";
 
-import { useState } from "react";
-import { Mic, PhoneCall, PhoneOutgoing, TrendingDown, Volume2, VolumeX } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import {
+  MessageSquare,
+  Mic,
+  PhoneCall,
+  PhoneOutgoing,
+  Trash2,
+  TrendingDown,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+import { I18N, Lang } from "@/lib/i18n";
 import { VoiceRole, VoiceTranscriptEntry } from "@/lib/types";
 
 interface VoiceSandboxProps {
+  lang: Lang;
   voiceRole: VoiceRole;
   voiceInput: string;
   voiceBusy: boolean;
   callBusy: boolean;
+  smsBusy: boolean;
   audioEnabled: boolean;
   wsConnected: boolean;
   transcript: VoiceTranscriptEntry[];
   timeShiftMin: number;
+  phoneNumber: string;
+  onChangePhone: (phone: string) => void;
   onChangeRole: (role: VoiceRole) => void;
   onChangeInput: (val: string) => void;
-  onRunVoice: () => void;
+  onRunVoice: (overridePrompt?: string) => void;
   onCallPhone: (phone: string) => void;
+  onSendSms: (phone: string) => void;
+  onClearTranscript: () => void;
   onToggleAudio: () => void;
   onChangeTimeShift: (mins: number) => void;
   onNotify: (msg: string) => void;
@@ -36,24 +52,79 @@ type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
 
 const ROLE_OPTIONS: VoiceRole[] = ["restaurant", "student", "courier", "safety_check"];
 
+const QUICK_PRESETS: Record<VoiceRole, Array<{ label: string; prompt: string }>> = {
+  restaurant: [
+    {
+      label: "10x Plov (50m)",
+      prompt: "We have 10 portions of hot Samarkand plov left, halal, closing in 50 minutes.",
+    },
+    {
+      label: "6x Bakery Box",
+      prompt: "List 6 mystery bakery boxes closing in 40 minutes, original price 5 dollars.",
+    },
+  ],
+  student: [
+    {
+      label: "Hot halal < $3",
+      prompt: "What hot halal meal is available under $3?",
+    },
+    {
+      label: "Book cheapest",
+      prompt: "Book the cheapest halal meal under $3 for self pickup with my own container.",
+    },
+  ],
+  courier: [
+    {
+      label: "Accept SF-101",
+      prompt: "Accept the batch order SF-101 for Dorm #3.",
+    },
+    {
+      label: "Verify PIN 4829",
+      prompt: "Verify delivery PIN 4829 for SF-101.",
+    },
+  ],
+  safety_check: [
+    {
+      label: "Missing PIN SF-101",
+      prompt: "Buyer is not opening door or giving PIN for SF-101.",
+    },
+    {
+      label: "15m delay check",
+      prompt: "Courier is delayed 15 minutes on SF-101, run a safety check.",
+    },
+  ],
+};
+
 export function VoiceSandbox({
+  lang,
   voiceRole,
   voiceInput,
   voiceBusy,
   callBusy,
+  smsBusy,
   audioEnabled,
   wsConnected,
   transcript,
   timeShiftMin,
+  phoneNumber,
+  onChangePhone,
   onChangeRole,
   onChangeInput,
   onRunVoice,
   onCallPhone,
+  onSendSms,
+  onClearTranscript,
   onToggleAudio,
   onChangeTimeShift,
   onNotify,
 }: VoiceSandboxProps) {
-  const [phoneNumber, setPhoneNumber] = useState("+998200127556");
+  const t = I18N[lang];
+  const [micActive, setMicActive] = useState(false);
+  const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    transcriptEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [transcript]);
 
   const handleMic = () => {
     const win = window as unknown as {
@@ -62,20 +133,30 @@ export function VoiceSandbox({
     };
     const SR = win.SpeechRecognition ?? win.webkitSpeechRecognition;
     if (!SR) {
-      onNotify("Microphone speech recognition works in Chrome/Edge — or type your command.");
+      onNotify(
+        lang === "uz"
+          ? "Mikrofon Chrome/Edge brauzerida ishlaydi — yoki matn yozing."
+          : "Microphone speech recognition works in Chrome/Edge — or type your command."
+      );
       return;
     }
-    const rec = new SR();
-    rec.lang = "en-US";
-    rec.onresult = (ev: SpeechRecognitionResultEventLike) => {
-      const spoken = ev.results[0]?.[0]?.transcript ?? "";
-      if (spoken) {
-        onChangeInput(spoken);
-        onNotify(`Heard: "${spoken}"`);
-      }
-    };
-    rec.start();
-    onNotify("Listening... speak your command now!");
+    try {
+      const rec = new SR();
+      rec.lang = "en-US";
+      setMicActive(true);
+      rec.onresult = (ev: SpeechRecognitionResultEventLike) => {
+        setMicActive(false);
+        const spoken = ev.results[0]?.[0]?.transcript ?? "";
+        if (spoken) {
+          onChangeInput(spoken);
+          onNotify(`Heard: "${spoken}"`);
+        }
+      };
+      rec.start();
+      onNotify(lang === "uz" ? "Tinglayapman... gapiring!" : "Listening... speak your command now!");
+    } catch {
+      setMicActive(false);
+    }
   };
 
   return (
@@ -87,9 +168,7 @@ export function VoiceSandbox({
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-semibold text-white">
-                Live Voice AI Sandbox (Twilio + Gemini)
-              </h2>
+              <h2 className="text-base font-semibold text-white">{t.voiceTitle}</h2>
               <span
                 className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                   wsConnected
@@ -97,13 +176,10 @@ export function VoiceSandbox({
                     : "bg-slate-800 text-slate-400"
                 }`}
               >
-                {wsConnected ? "LIVE SYNC ON" : "REST MODE"}
+                {wsConnected ? t.liveSyncOn : t.restMode}
               </span>
             </div>
-            <p className="text-xs text-slate-400">
-              Speak in browser OR trigger a real Twilio phone call from{" "}
-              <span className="font-mono text-emerald-300">+1 737-250-8034</span> to your phone!
-            </p>
+            <p className="text-xs text-slate-400">{t.voiceSub}</p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -112,13 +188,13 @@ export function VoiceSandbox({
               key={r}
               type="button"
               onClick={() => onChangeRole(r)}
-              className={`rounded-lg px-2.5 py-1 text-xs font-medium capitalize transition ${
+              className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
                 voiceRole === r
                   ? "bg-emerald-500 text-slate-950"
                   : "bg-slate-800 text-slate-300 hover:bg-slate-700"
               }`}
             >
-              {r.replace("_", " ")}
+              {t.roles[r]}
             </button>
           ))}
           <button
@@ -132,91 +208,144 @@ export function VoiceSandbox({
             }`}
           >
             {audioEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-            {audioEnabled ? "Audio On" : "Muted"}
+            {audioEnabled ? t.audioOn : t.muted}
           </button>
         </div>
       </div>
 
-      {/* Live Outbound Phone Call Bar */}
-      <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 p-3">
-        <PhoneOutgoing className="h-4 w-4 text-sky-300" />
-        <span className="text-xs font-medium text-sky-200">Call My Phone Live:</span>
-        <input
-          value={phoneNumber}
-          onChange={(e) => setPhoneNumber(e.target.value)}
-          placeholder="+998200127556"
-          className="w-44 rounded-lg border border-sky-500/30 bg-slate-950/90 px-3 py-1.5 font-mono text-xs text-white focus:border-sky-400 focus:outline-none"
-        />
-        <button
-          type="button"
-          disabled={callBusy || !phoneNumber.trim()}
-          onClick={() => onCallPhone(phoneNumber.trim())}
-          className="rounded-lg bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
-        >
-          {callBusy ? "Dialing..." : "Call Now"}
-        </button>
-        <span className="text-[11px] text-slate-300">
-          Role: <strong className="capitalize text-sky-300">{voiceRole.replace("_", " ")}</strong> · Instant marketplace update on live call
-        </span>
+      {/* Live Outbound Phone Call & SMS Bar */}
+      <div className="mb-4 rounded-xl border border-sky-500/30 bg-sky-500/10 p-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <PhoneOutgoing className="h-4 w-4 text-sky-300" />
+          <span className="text-xs font-medium text-sky-200">{t.callBarLabel}</span>
+          <input
+            value={phoneNumber}
+            onChange={(e) => onChangePhone(e.target.value)}
+            placeholder="+998200127556"
+            className="w-44 rounded-lg border border-sky-500/30 bg-slate-950/90 px-3 py-1.5 font-mono text-xs text-white focus:border-sky-400 focus:outline-none"
+          />
+          <button
+            type="button"
+            disabled={callBusy || !phoneNumber.trim()}
+            onClick={() => onCallPhone(phoneNumber.trim())}
+            className="rounded-lg bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+          >
+            {callBusy ? t.dialing : t.callNow}
+          </button>
+          <button
+            type="button"
+            disabled={smsBusy || !phoneNumber.trim()}
+            onClick={() => onSendSms(phoneNumber.trim())}
+            className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50"
+          >
+            <MessageSquare className="h-3.5 w-3.5" />
+            {smsBusy ? t.sendingSms : t.sendSmsPinBtn}
+          </button>
+          <span className="text-[11px] text-slate-300">
+            <strong className="text-sky-300">{t.roles[voiceRole]}</strong> · {t.callRoleHint}
+          </span>
+        </div>
+        <p className="mt-1.5 text-[11px] text-slate-400">{t.trialHint}</p>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="lg:col-span-2">
+          <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="text-slate-400">{t.quickPresetsLabel}</span>
+            {QUICK_PRESETS[voiceRole].map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                disabled={voiceBusy}
+                onClick={() => {
+                  onChangeInput(preset.prompt);
+                  onRunVoice(preset.prompt);
+                }}
+                className="rounded-full border border-slate-700 bg-slate-800/80 px-2.5 py-0.5 text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50"
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+
           <div className="flex flex-wrap gap-2">
             <input
               value={voiceInput}
               onChange={(e) => onChangeInput(e.target.value)}
-              placeholder="Speak or type what the caller says..."
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !voiceBusy) {
+                  e.preventDefault();
+                  onRunVoice();
+                }
+              }}
+              placeholder={t.promptPlaceholder}
               className="min-w-[220px] flex-1 rounded-xl border border-slate-700 bg-slate-950/80 px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
             />
             <button
               type="button"
               onClick={handleMic}
-              className="rounded-xl border border-sky-500/40 bg-sky-500/15 px-3.5 py-2.5 text-sm font-semibold text-sky-300 hover:bg-sky-500/25"
+              className={`rounded-xl border px-3.5 py-2.5 text-sm font-semibold ${
+                micActive
+                  ? "border-rose-500/50 bg-rose-500/20 text-rose-300"
+                  : "border-sky-500/40 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25"
+              }`}
             >
-              Mic
+              {t.micBtn}
             </button>
             <button
               type="button"
-              onClick={onRunVoice}
+              onClick={() => onRunVoice()}
               disabled={voiceBusy}
               className="flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
             >
               <Mic className="h-4 w-4" />
-              {voiceBusy ? "Calling..." : "Run Voice AI"}
+              {voiceBusy ? t.runningVoice : t.runVoice}
             </button>
           </div>
-          <div className="mt-3 max-h-40 space-y-2 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs">
-            {transcript.map((item, idx) => (
-              <div
-                key={idx}
-                className={
-                  item.speaker === "tool"
-                    ? "font-mono text-amber-300"
-                    : item.speaker === "caller"
-                    ? "text-sky-300"
-                    : "text-emerald-300"
-                }
-              >
-                <span className="font-semibold uppercase">{item.speaker}:</span> {item.text}
+          <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+            <div className="max-h-44 space-y-2 overflow-y-auto text-xs">
+              {transcript.map((item, idx) => (
+                <div
+                  key={idx}
+                  className={
+                    item.speaker === "tool"
+                      ? "font-mono text-amber-300"
+                      : item.speaker === "caller"
+                      ? "text-sky-300"
+                      : "text-emerald-300"
+                  }
+                >
+                  <span className="font-semibold uppercase">{item.speaker}:</span> {item.text}
+                </div>
+              ))}
+              <div ref={transcriptEndRef} />
+            </div>
+            {transcript.length > 1 && (
+              <div className="mt-2 flex justify-end border-t border-slate-800/80 pt-2">
+                <button
+                  type="button"
+                  onClick={onClearTranscript}
+                  className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-200"
+                >
+                  <Trash2 className="h-3 w-3" /> {t.clearLog}
+                </button>
               </div>
-            ))}
+            )}
           </div>
         </div>
 
         <div className="flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-950/70 p-4">
           <div>
             <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
-              <TrendingDown className="h-4 w-4" /> Dynamic Pricing Time Simulator
+              <TrendingDown className="h-4 w-4" /> {t.priceSimTitle}
             </div>
             <p className="text-xs text-slate-400">
-              Fast-forward closing time to watch surplus prices decay toward the safety floor (
-              <code className="text-slate-300">P_min</code>).
+              {t.priceSimSub} (<code className="text-slate-300">P_min</code>).
             </p>
           </div>
           <div className="mt-4">
             <div className="mb-1 flex justify-between text-xs text-slate-300">
-              <span>Now</span>
+              <span>{t.priceSimNow}</span>
               <span className="font-semibold text-emerald-400">+{timeShiftMin} min</span>
               <span>+90 min</span>
             </div>
