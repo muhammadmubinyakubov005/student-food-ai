@@ -11,7 +11,7 @@ export const config = {
   publicUrl,
   wsUrl: publicUrl.replace(/^http/, "ws"),
   geminiApiKey: process.env.GEMINI_API_KEY ?? "",
-  geminiModel: "gemini-helium",
+  geminiModel: process.env.GEMINI_MODEL ?? "gemini-3.5-flash-lite",
   twilio: {
     accountSid: process.env.TWILIO_ACCOUNT_SID ?? "",
     authToken: process.env.TWILIO_AUTH_TOKEN ?? "",

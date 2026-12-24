@@ -272,29 +272,48 @@ function runLocalFallback(role: VoiceRole, prompt: string): VoiceTurnResult {
   };
 }
 
+const VOICE_TIMEOUT_MS = 10_000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error(`Gemini timeout after ${ms}ms`)), ms)
+    ),
+  ]);
+}
+
 /**
  * Executes one conversational turn using the official @google/genai Interactions API
- * with model "gemini-helium" and manual function_call -> function_result loop.
+ * with a strict 10-second timeout so Twilio webhooks never hang.
  */
 export async function runVoiceTurn(params: {
   role: VoiceRole;
   userPrompt: string;
   previousInteractionId?: string;
 }): Promise<VoiceTurnResult> {
+  const startedAt = Date.now();
   const apiKey = config.geminiApiKey;
+  console.log(`[VoiceAI] start role=${params.role} model=${MODEL_NAME}`);
+
   if (!apiKey || apiKey === "your_gemini_api_key_here") {
-    return runLocalFallback(params.role, params.userPrompt);
+    const res = runLocalFallback(params.role, params.userPrompt);
+    console.log(`[VoiceAI] done ms=${Date.now() - startedAt} usedFallback=true (no key) tool=${res.toolUsed ?? "none"}`);
+    return res;
   }
 
   try {
-    const ai = new GoogleGenAI({ apiKey });
-    const interaction = await ai.interactions.create({
-      model: MODEL_NAME,
-      system_instruction: getSystemInstruction(params.role),
-      input: params.userPrompt,
-      tools: VOICE_TOOLS,
-      ...(params.previousInteractionId ? { previous_interaction_id: params.previousInteractionId } : {}),
-    });
+    const ai = new GoogleGenAI({ apiKey, httpOptions: { timeout: VOICE_TIMEOUT_MS } });
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model: MODEL_NAME,
+        system_instruction: getSystemInstruction(params.role),
+        input: params.userPrompt,
+        tools: VOICE_TOOLS,
+        ...(params.previousInteractionId ? { previous_interaction_id: params.previousInteractionId } : {}),
+      }),
+      VOICE_TIMEOUT_MS
+    );
 
     const functionCall = interaction.steps?.find((s) => s.type === "function_call");
     if (functionCall && "name" in functionCall && "id" in functionCall) {
@@ -302,21 +321,25 @@ export async function runVoiceTurn(params: {
       const fnArgs = (functionCall.arguments ?? {}) as Record<string, unknown>;
       const toolResult = executeTool(fnName, fnArgs);
 
-      const finalInteraction = await ai.interactions.create({
-        model: MODEL_NAME,
-        system_instruction: getSystemInstruction(params.role),
-        previous_interaction_id: interaction.id,
-        tools: VOICE_TOOLS,
-        input: [
-          {
-            type: "function_result",
-            name: fnName,
-            call_id: String(functionCall.id),
-            result: [{ type: "text", text: JSON.stringify(toolResult) }],
-          },
-        ],
-      });
+      const finalInteraction = await withTimeout(
+        ai.interactions.create({
+          model: MODEL_NAME,
+          system_instruction: getSystemInstruction(params.role),
+          previous_interaction_id: interaction.id,
+          tools: VOICE_TOOLS,
+          input: [
+            {
+              type: "function_result",
+              name: fnName,
+              call_id: String(functionCall.id),
+              result: [{ type: "text", text: JSON.stringify(toolResult) }],
+            },
+          ],
+        }),
+        VOICE_TIMEOUT_MS
+      );
 
+      console.log(`[VoiceAI] done ms=${Date.now() - startedAt} usedFallback=false tool=${fnName}`);
       return {
         replyText: finalInteraction.output_text ?? "Action completed.",
         toolUsed: fnName,
@@ -325,13 +348,16 @@ export async function runVoiceTurn(params: {
       };
     }
 
+    console.log(`[VoiceAI] done ms=${Date.now() - startedAt} usedFallback=false tool=none`);
     return {
       replyText: interaction.output_text ?? "Could you repeat that?",
       interactionId: interaction.id,
       usedFallback: false,
     };
   } catch (err) {
-    console.error("[Gemini Voice Fallback]", err);
-    return runLocalFallback(params.role, params.userPrompt);
+    console.error("[VoiceAI] Gemini error:", err instanceof Error ? err.message : String(err));
+    const res = runLocalFallback(params.role, params.userPrompt);
+    console.log(`[VoiceAI] done ms=${Date.now() - startedAt} usedFallback=true tool=${res.toolUsed ?? "none"}`);
+    return res;
   }
 }
