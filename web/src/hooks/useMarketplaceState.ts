@@ -175,7 +175,7 @@ export function useMarketplaceState() {
   });
 
   const [voiceRole, setVoiceRole] = useState<VoiceRole>("student");
-  const [voiceInput, setVoiceInput] = useState<string>(DEFAULT_PROMPTS.uz.student);
+  const [voiceInput, setVoiceInput] = useState<string>("");
   const [phoneNumber, setPhoneNumber] = useState<string>("+998200127556");
   const [voiceBusy, setVoiceBusy] = useState<boolean>(false);
   const [callBusy, setCallBusy] = useState<boolean>(false);
@@ -274,7 +274,6 @@ export function useMarketplaceState() {
     if (authUser && authUser.role !== "admin") {
       const nextVoiceRole: VoiceRole = authUser.role;
       setVoiceRole(nextVoiceRole);
-      setVoiceInput(DEFAULT_PROMPTS[lang][nextVoiceRole]);
       if (authUser.role === "student") {
         setVerifiedStudent((prev) => ({
           fullName: authUser.fullName,
@@ -451,10 +450,9 @@ export function useMarketplaceState() {
     setLang((l) => {
       const next: Lang = l === "en" ? "uz" : "en";
       safeSetStorage("sf_lang_manual", next);
-      setVoiceInput(DEFAULT_PROMPTS[next][voiceRole]);
       return next;
     });
-  }, [voiceRole]);
+  }, []);
 
   const handleSignOut = useCallback(async () => {
     const sb = getSupabaseBrowser();

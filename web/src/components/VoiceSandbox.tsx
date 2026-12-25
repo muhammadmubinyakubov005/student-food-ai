@@ -207,7 +207,6 @@ export function VoiceSandbox({
         setMicActive(false);
         const spoken = ev.results[0]?.[0]?.transcript ?? "";
         if (spoken) {
-          onChangeInput(spoken);
           onRunVoice(spoken);
         }
       };
@@ -288,7 +287,6 @@ export function VoiceSandbox({
                 type="button"
                 disabled={voiceBusy}
                 onClick={() => {
-                  onChangeInput(preset.prompt);
                   onRunVoice(preset.prompt);
                 }}
                 className="rounded-full border border-slate-700 bg-slate-800/80 px-3 py-1 text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50"

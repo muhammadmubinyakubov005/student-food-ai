@@ -9,7 +9,7 @@ import { Navbar } from "@/components/Navbar";
 import { StudentMarketplace } from "@/components/StudentMarketplace";
 import { StudentVerifyModal } from "@/components/StudentVerifyModal";
 import { VoiceSandbox } from "@/components/VoiceSandbox";
-import { DEFAULT_PROMPTS, useMarketplaceState } from "@/hooks/useMarketplaceState";
+import { useMarketplaceState } from "@/hooks/useMarketplaceState";
 
 export default function StudentFoodAIApp() {
   const s = useMarketplaceState();
@@ -116,7 +116,6 @@ export default function StudentFoodAIApp() {
     setStudentMode(next);
     const nextRole = next === "deliver" ? "courier" : "student";
     s.setVoiceRole(nextRole);
-    s.setVoiceInput(DEFAULT_PROMPTS[s.lang][nextRole]);
   };
 
   return (
