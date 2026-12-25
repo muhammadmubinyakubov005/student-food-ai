@@ -90,6 +90,24 @@ const DEFAULT_PROMPTS: Record<Lang, Record<VoiceRole, string>> = {
 
 const VALID_ROLES: RoleTab[] = ["student", "restaurant", "courier", "admin"];
 
+function safeGetStorage(key: string): string | null {
+  try {
+    return typeof window !== "undefined" ? window.localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeSetStorage(key: string, value: string): void {
+  try {
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(key, value);
+    }
+  } catch {
+    // Ignore restricted WebView storage
+  }
+}
+
 function cleanSpeechText(raw: string): string {
   return raw
     .replace(/[*_`#>~]+/g, "")
@@ -190,10 +208,8 @@ export default function StudentFoodAIApp() {
 
   useEffect(() => {
     let active = true;
-    const manualCurrency =
-      typeof window !== "undefined" ? window.localStorage.getItem("sf_currency_manual") : null;
-    const manualLang =
-      typeof window !== "undefined" ? window.localStorage.getItem("sf_lang_manual") : null;
+    const manualCurrency = safeGetStorage("sf_currency_manual");
+    const manualLang = safeGetStorage("sf_lang_manual");
 
     if (manualCurrency === "UZS" || manualCurrency === "USD") {
       setCurrency(manualCurrency);
@@ -1152,18 +1168,14 @@ export default function StudentFoodAIApp() {
         onToggleCurrency={() =>
           setCurrency((prev) => {
             const next: CurrencyCode = prev === "UZS" ? "USD" : "UZS";
-            if (typeof window !== "undefined") {
-              window.localStorage.setItem("sf_currency_manual", next);
-            }
+            safeSetStorage("sf_currency_manual", next);
             return next;
           })
         }
         onToggleLang={() =>
           setLang((l) => {
             const next: Lang = l === "en" ? "uz" : "en";
-            if (typeof window !== "undefined") {
-              window.localStorage.setItem("sf_lang_manual", next);
-            }
+            safeSetStorage("sf_lang_manual", next);
             setVoiceInput(DEFAULT_PROMPTS[next][voiceRole]);
             return next;
           })

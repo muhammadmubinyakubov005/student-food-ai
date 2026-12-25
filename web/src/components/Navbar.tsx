@@ -74,7 +74,7 @@ export function Navbar({
             }`}
           >
             <Database className="h-3 w-3" />
-            {dbConnected ? t.dbLive : t.dbDemo}
+            <span>{dbConnected ? t.dbLive : t.dbDemo}</span>
           </span>
           <button
             type="button"
@@ -82,7 +82,7 @@ export function Navbar({
             className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 font-medium text-sky-300 hover:bg-sky-500/20"
           >
             <GraduationCap className="h-3.5 w-3.5" />
-            {verifiedStudentName ? t.verifiedStudent : t.verifyStudent}
+            <span>{verifiedStudentName ? t.verifiedStudent : t.verifyStudent}</span>
           </button>
           <button
             type="button"
@@ -94,11 +94,13 @@ export function Navbar({
             }`}
           >
             <UserCircle2 className="h-3.5 w-3.5" />
-            {authUser
-              ? `${authUser.role.toUpperCase()} · ${
-                  rbacLocked ? t.roleLockedPill : t.demoModePill
-                }`
-              : t.signInBtn}
+            <span>
+              {authUser
+                ? `${authUser.role.toUpperCase()} · ${
+                    rbacLocked ? t.roleLockedPill : t.demoModePill
+                  }`
+                : t.signInBtn}
+            </span>
           </button>
           <button
             type="button"
@@ -111,7 +113,7 @@ export function Navbar({
             className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 font-semibold text-amber-200 hover:bg-amber-500/20"
           >
             <Banknote className="h-3.5 w-3.5" />
-            {currency === "UZS" ? "UZS · so'm" : "USD · $"}
+            <span>{currency === "UZS" ? "UZS · so'm" : "USD · $"}</span>
             {detectedCountry && detectedCountry !== "UNKNOWN" && (
               <span className="rounded bg-amber-500/20 px-1 text-[10px] text-amber-100">
                 {detectedCountry}
@@ -124,7 +126,7 @@ export function Navbar({
             className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 font-semibold text-emerald-200 hover:bg-emerald-500/20"
           >
             <Globe className="h-3.5 w-3.5" />
-            {t.langSwitchLabel}
+            <span>{t.langSwitchLabel}</span>
           </button>
         </div>
       </div>
@@ -155,7 +157,7 @@ export function Navbar({
                 }`}
               >
                 {locked ? <Lock className="h-3.5 w-3.5" /> : <Icon className="h-4 w-4" />}
-                {label}
+                <span>{label}</span>
               </button>
             );
           })}

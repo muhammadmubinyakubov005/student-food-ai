@@ -2,14 +2,17 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Student Food AI — Voice-Powered Campus Surplus Marketplace",
+  title: "Student Food AI — Talabalar uchun aqlli oziq-ovqat ekotizimi",
   description:
-    "Closed-loop student ecosystem powered by Twilio ConversationRelay & Gemini Helium. Rescue fresh evening meals, earn as a Campus Runner, and reduce food waste.",
+    "Tasdiqlangan talabalar uchun arzon kechki taomlar, kuryerlik imkoniyati va Voice AI buyurtma tizimi.",
+  other: {
+    google: "notranslate",
+  },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="uz" translate="no" className="notranslate">
       <body className="min-h-screen bg-slate-950 text-slate-100 antialiased">
         {children}
       </body>
