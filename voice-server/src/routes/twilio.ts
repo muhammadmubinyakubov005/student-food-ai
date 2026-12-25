@@ -14,8 +14,9 @@ import { twilioSignatureMiddleware } from "../middleware/security.js";
 
 const AUDIO_CACHE_MAX = 80;
 const AUDIO_DEFAULT_TTL_MS = 15 * 60_000;
-const AUDIO_STATIC_TTL_MS = 30 * 60_000;
-const TTS_WEBHOOK_TIMEOUT_MS = 7000;
+const AUDIO_STATIC_TTL_MS = 60 * 60_000;
+const TTS_WEBHOOK_TIMEOUT_MS = 10_000;
+const TTS_PREWARM_TIMEOUT_MS = 18_000;
 const RECORD_JOB_TTL_MS = 5 * 60_000;
 const RECORD_JOB_MAX = 100;
 
@@ -65,13 +66,13 @@ const THINKING_PROMPTS: Record<VoiceLang, string> = {
 };
 
 const REPROMPTS: Record<VoiceLang, string> = {
-  uz: "Kechirasiz, ovozingiz aniq eshitilmadi. Marhamat, qaytadan balandroq ayting, sizni tinglayapman.",
-  en: "Sorry, I did not catch that. Please go ahead and say it again, I am listening.",
+  uz: "Eshitilmadi, qaytadan ayting.",
+  en: "Sorry, please say that again.",
 };
 
 const GOODBYES: Record<VoiceLang, string> = {
-  uz: "Student Food AI xizmatidan foydalanganingiz uchun rahmat. Xayr, salomat bo'ling!",
-  en: "Thanks for calling Student Food AI. Goodbye!",
+  uz: "Rahmat, xayr!",
+  en: "Thank you, goodbye!",
 };
 
 const SPEECH_HINTS: Record<VoiceLang, string> = {
@@ -863,10 +864,35 @@ export function createTwilioRouter(broadcastState: () => void): Router {
       return;
     }
 
-    // Pre-warm greeting, thinking bridge & reprompt WAV clips while the phone is ringing
-    void buildPromptTag(GREETINGS[lang][role], lang, `greet-${lang}-${role}`, AUDIO_STATIC_TTL_MS);
-    void buildPromptTag(THINKING_PROMPTS[lang], lang, `thinking-${lang}`, AUDIO_STATIC_TTL_MS);
-    void buildPromptTag(REPROMPTS[lang], lang, `reprompt-${lang}`, AUDIO_STATIC_TTL_MS);
+    // Pre-warm greeting, thinking bridge, reprompt & goodbye WAV clips while the phone is ringing
+    void buildPromptTag(
+      GREETINGS[lang][role],
+      lang,
+      `greet-${lang}-${role}`,
+      AUDIO_STATIC_TTL_MS,
+      TTS_PREWARM_TIMEOUT_MS
+    );
+    void buildPromptTag(
+      THINKING_PROMPTS[lang],
+      lang,
+      `thinking-${lang}`,
+      AUDIO_STATIC_TTL_MS,
+      TTS_PREWARM_TIMEOUT_MS
+    );
+    void buildPromptTag(
+      REPROMPTS[lang],
+      lang,
+      `reprompt-${lang}`,
+      AUDIO_STATIC_TTL_MS,
+      TTS_PREWARM_TIMEOUT_MS
+    );
+    void buildPromptTag(
+      GOODBYES[lang],
+      lang,
+      `goodbye-${lang}`,
+      AUDIO_STATIC_TTL_MS,
+      TTS_PREWARM_TIMEOUT_MS
+    );
 
     if (!config.twilio.isConfigured) {
       const simulated = store.addVoiceLog({
