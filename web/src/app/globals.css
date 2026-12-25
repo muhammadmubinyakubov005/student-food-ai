@@ -20,6 +20,10 @@ body {
   z-index: 10;
 }
 
+.campus-map-dark .leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(90%) contrast(92%);
+}
+
 .leaflet-popup-content-wrapper,
 .leaflet-popup-tip {
   background: #0f172a;

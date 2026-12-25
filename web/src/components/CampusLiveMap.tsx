@@ -34,13 +34,13 @@ const TASHKENT_CENTER: [number, number] = [41.3106, 69.2528];
 
 const RESTAURANT_COORDS: Record<string, GeoPoint> = {
   "Central Choyxona": { lat: 41.3126, lng: 69.2478, label: "Central Choyxona" },
-  "Campus Bakery & Pastry": { lat: 41.3145, lng: 69.2544, label: "Campus Bakery & Pastry" },
-  "Dorm Cafe Express": { lat: 41.3078, lng: 69.2535, label: "Dorm Cafe Express" },
-  "Tashkent Osh Markazi": { lat: 41.3092, lng: 69.2442, label: "Tashkent Osh Markazi" },
+  "Campus Bakery & Pastry": { lat: 41.3150, lng: 69.2512, label: "Campus Bakery" },
+  "Dorm Cafe Express": { lat: 41.3078, lng: 69.2535, label: "Dorm Cafe" },
+  "Tashkent Osh Markazi": { lat: 41.3092, lng: 69.2442, label: "Tashkent Osh" },
 };
 
 const DORM_COORDS: Record<string, GeoPoint> = {
-  "Dorm #1": { lat: 41.3142, lng: 69.2588, label: "Dorm #1" },
+  "Dorm #1": { lat: 41.3146, lng: 69.2605, label: "Dorm #1" },
   "Dorm #2": { lat: 41.3106, lng: 69.2596, label: "Dorm #2" },
   "Dorm #3": { lat: 41.3069, lng: 69.2562, label: "Dorm #3" },
 };
@@ -108,16 +108,9 @@ function fallbackRoute(start: GeoPoint, end: GeoPoint): [number, number][] {
   return [[start.lat, start.lng], mid1, mid2, [end.lat, end.lng]];
 }
 
-const TILE_URLS: Record<TileStyle, { url: string; attribution: string }> = {
-  dark: {
-    url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> &copy; CARTO',
-  },
-  street: {
-    url: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-  },
-};
+const OSM_TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+const OSM_ATTRIBUTION =
+  '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
 
 export function CampusLiveMap({ lang, couriers, orders }: CampusLiveMapProps) {
   const t = I18N[lang].map;
@@ -132,7 +125,7 @@ export function CampusLiveMap({ lang, couriers, orders }: CampusLiveMapProps) {
   const routeTotalMetersRef = useRef<number>(950);
 
   const [mapReady, setMapReady] = useState(false);
-  const [tileStyle, setTileStyle] = useState<TileStyle>("dark");
+  const [tileStyle, setTileStyle] = useState<TileStyle>("street");
   const [selectedOrderId, setSelectedOrderId] = useState<string>(orders[0]?.id ?? "");
   const [routeDistanceM, setRouteDistanceM] = useState<number>(950);
   const [remainingDistanceM, setRemainingDistanceM] = useState<number>(620);
@@ -187,10 +180,9 @@ export function CampusLiveMap({ lang, couriers, orders }: CampusLiveMapProps) {
         scrollWheelZoom: true,
       });
 
-      const cfg = TILE_URLS.dark;
-      const tiles = L.tileLayer(cfg.url, {
+      const tiles = L.tileLayer(OSM_TILE_URL, {
         maxZoom: 19,
-        attribution: cfg.attribution,
+        attribution: OSM_ATTRIBUTION,
       }).addTo(map);
 
       const overlays = L.layerGroup().addTo(map);
@@ -219,20 +211,15 @@ export function CampusLiveMap({ lang, couriers, orders }: CampusLiveMapProps) {
     };
   }, []);
 
-  // 2. Switch Dark / Street tile style
+  // 2. Toggle Dark / Street CSS filter without refetching or watermarks
   useEffect(() => {
-    const L = leafletRef.current;
-    const map = mapRef.current;
-    if (!mapReady || !L || !map) return;
-
-    if (tileLayerRef.current) {
-      map.removeLayer(tileLayerRef.current);
+    const el = mapHostRef.current;
+    if (!el) return;
+    if (tileStyle === "dark") {
+      el.classList.add("campus-map-dark");
+    } else {
+      el.classList.remove("campus-map-dark");
     }
-    const cfg = TILE_URLS[tileStyle];
-    tileLayerRef.current = L.tileLayer(cfg.url, {
-      maxZoom: 19,
-      attribution: cfg.attribution,
-    }).addTo(map);
   }, [tileStyle, mapReady]);
 
   // 3. Draw restaurant pins, dorm pins, idle couriers & fetch real OSRM street route
@@ -256,9 +243,9 @@ export function CampusLiveMap({ lang, couriers, orders }: CampusLiveMapProps) {
       const isTarget = activeOrder?.restaurantName === name;
       const icon = L.divIcon({
         className: "",
-        html: `<div style="display:flex;align-items:center;gap:4px;transform:translate(-50%,-50%);white-space:nowrap;">
-          <span style="display:inline-flex;width:${isTarget ? 18 : 13}px;height:${isTarget ? 18 : 13}px;border-radius:9999px;background:${isTarget ? "#10b981" : "#1e293b"};border:2px solid #ecfdf5;box-shadow:0 0 12px rgba(16,185,129,${isTarget ? "0.7" : "0.2"});"></span>
-          <span style="background:rgba(2,6,23,0.88);color:${isTarget ? "#6ee7b7" : "#cbd5e1"};border:1px solid ${isTarget ? "#10b981" : "#334155"};padding:1px 6px;border-radius:6px;font-size:10px;font-weight:${isTarget ? 700 : 500};">${pt.label}</span>
+        html: `<div style="display:inline-flex;align-items:center;gap:5px;transform:translate(-9px,-50%);white-space:nowrap;">
+          <span style="flex-shrink:0;display:inline-block;width:${isTarget ? 16 : 12}px;height:${isTarget ? 16 : 12}px;border-radius:9999px;background:${isTarget ? "#10b981" : "#1e293b"};border:2px solid #ecfdf5;box-shadow:0 0 10px rgba(16,185,129,${isTarget ? "0.75" : "0.25"});"></span>
+          <span style="background:rgba(2,6,23,0.9);color:${isTarget ? "#6ee7b7" : "#f1f5f9"};border:1px solid ${isTarget ? "#10b981" : "#475569"};padding:2px 7px;border-radius:6px;font-size:10px;font-weight:${isTarget ? 700 : 600};box-shadow:0 2px 6px rgba(0,0,0,0.4);">${pt.label}</span>
         </div>`,
         iconSize: [0, 0],
       });
@@ -272,9 +259,9 @@ export function CampusLiveMap({ lang, couriers, orders }: CampusLiveMapProps) {
       const isDest = Boolean(activeOrder && activeOrder.studentDorm.includes(name));
       const icon = L.divIcon({
         className: "",
-        html: `<div style="display:flex;align-items:center;gap:4px;transform:translate(-50%,-50%);white-space:nowrap;">
-          <span style="display:inline-flex;width:${isDest ? 17 : 13}px;height:${isDest ? 17 : 13}px;border-radius:4px;background:${isDest ? "#0ea5e9" : "#1e293b"};border:2px solid #e0f2fe;box-shadow:0 0 12px rgba(14,165,233,${isDest ? "0.7" : "0.2"});"></span>
-          <span style="background:rgba(2,6,23,0.88);color:${isDest ? "#7dd3fc" : "#cbd5e1"};border:1px solid ${isDest ? "#0ea5e9" : "#334155"};padding:1px 6px;border-radius:6px;font-size:10px;font-weight:${isDest ? 700 : 500};">${pt.label}</span>
+        html: `<div style="display:inline-flex;align-items:center;gap:5px;transform:translate(-8px,-50%);white-space:nowrap;">
+          <span style="flex-shrink:0;display:inline-block;width:${isDest ? 16 : 12}px;height:${isDest ? 16 : 12}px;border-radius:4px;background:${isDest ? "#0ea5e9" : "#1e293b"};border:2px solid #e0f2fe;box-shadow:0 0 10px rgba(14,165,233,${isDest ? "0.75" : "0.25"});"></span>
+          <span style="background:rgba(2,6,23,0.9);color:${isDest ? "#7dd3fc" : "#f1f5f9"};border:1px solid ${isDest ? "#0ea5e9" : "#475569"};padding:2px 7px;border-radius:6px;font-size:10px;font-weight:${isDest ? 700 : 600};box-shadow:0 2px 6px rgba(0,0,0,0.4);">${pt.label}</span>
         </div>`,
         iconSize: [0, 0],
       });
