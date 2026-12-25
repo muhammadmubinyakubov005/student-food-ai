@@ -17,9 +17,9 @@ interface CourierPortalProps {
   orders: OrderItem[];
   onToggleOnline: () => void;
   onOpenPledge: () => void;
-  onSimulateBreach: () => void;
-  onPayDebt: () => void;
-  onResetLock: () => void;
+  onSimulateBreach?: () => void;
+  onPayDebt?: () => void;
+  onResetLock?: () => void;
   onPickupQr: (orderId: string) => void;
   onVerifyPin: (order: OrderItem, pin: string) => void;
   onFlagPinIssue: (order: OrderItem) => void;
@@ -36,9 +36,6 @@ export function CourierPortal({
   orders,
   onToggleOnline,
   onOpenPledge,
-  onSimulateBreach,
-  onPayDebt,
-  onResetLock,
   onPickupQr,
   onVerifyPin,
   onFlagPinIssue,
@@ -109,30 +106,24 @@ export function CourierPortal({
           </div>
         </div>
 
-        {/* Separated Demo Safety Controls Strip */}
-        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-3 text-xs">
-          <span className="text-slate-500">{t.courierTabs.demoToolsLabel}</span>
-          <button
-            type="button"
-            onClick={onSimulateBreach}
-            className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-rose-300 hover:bg-rose-500/20"
-          >
-            {t.testLockBtn}
-          </button>
-          <button
-            type="button"
-            onClick={onPayDebt}
-            className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-amber-300 hover:bg-amber-500/20"
-          >
-            {t.payDebtBtn}
-          </button>
-          <button
-            type="button"
-            onClick={onResetLock}
-            className="rounded-lg border border-slate-600 bg-slate-800 px-2.5 py-1 text-slate-300 hover:bg-slate-700"
-          >
-            {t.resetBtn}
-          </button>
+        {/* Trust Tier Progress Bar */}
+        <div className="mt-4 border-t border-slate-800 pt-3">
+          <div className="mb-1.5 flex items-center justify-between text-[11px] text-slate-400">
+            <span>
+              {lang === "uz"
+                ? `Ishonch darajasi: Tier ${courier.trustTier} / 3`
+                : `Trust Tier Progress: Tier ${courier.trustTier} / 3`}
+            </span>
+            <span className="font-mono text-emerald-300">
+              {courier.completedDeliveries} {lang === "uz" ? "ta yetkazish" : "deliveries"}
+            </span>
+          </div>
+          <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-sky-400 transition-all"
+              style={{ width: `${Math.min(100, Math.round((courier.trustTier / 3) * 100))}%` }}
+            />
+          </div>
         </div>
       </div>
 

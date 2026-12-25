@@ -3,113 +3,124 @@
 import {
   Banknote,
   Bike,
-  Database,
   Globe,
   GraduationCap,
-  Lock,
+  LogOut,
   ShieldCheck,
-  Sparkles,
   Store,
   UserCircle2,
-  Users,
+  Utensils,
 } from "lucide-react";
 import { CurrencyCode } from "@/lib/currency";
-import { I18N, Lang } from "@/lib/i18n";
+import { Lang } from "@/lib/i18n";
 import { AuthUserProfile, RoleTab } from "@/lib/types";
 
 interface NavbarProps {
-  activeTab: RoleTab;
   lang: Lang;
   currency: CurrencyCode;
   detectedCountry: string;
-  dbConnected: boolean;
-  verifiedStudentName: string | null;
-  authUser: AuthUserProfile | null;
-  rbacLocked: boolean;
-  onSelectTab: (tab: RoleTab) => void;
+  authUser: AuthUserProfile;
+  verifiedStudentName?: string | null;
   onToggleLang: () => void;
   onToggleCurrency: () => void;
-  onOpenVerify: () => void;
-  onOpenAuth: () => void;
+  onOpenVerify?: () => void;
+  onSignOut: () => void;
 }
 
+const ROLE_META: Record<
+  RoleTab,
+  { uz: string; en: string; badge: string; icon: typeof GraduationCap }
+> = {
+  student: {
+    uz: "Talaba Kabineti",
+    en: "Student Cabinet",
+    badge: "border-emerald-500/30 bg-emerald-500/15 text-emerald-300",
+    icon: GraduationCap,
+  },
+  restaurant: {
+    uz: "Restoran Kabineti",
+    en: "Restaurant Cabinet",
+    badge: "border-amber-500/30 bg-amber-500/15 text-amber-300",
+    icon: Store,
+  },
+  courier: {
+    uz: "Kuryer Kabineti",
+    en: "Courier Cabinet",
+    badge: "border-sky-500/30 bg-sky-500/15 text-sky-300",
+    icon: Bike,
+  },
+  admin: {
+    uz: "Admin Panel",
+    en: "Admin Panel",
+    badge: "border-amber-500/40 bg-amber-500/15 text-amber-200",
+    icon: ShieldCheck,
+  },
+};
+
 export function Navbar({
-  activeTab,
   lang,
   currency,
   detectedCountry,
-  dbConnected,
-  verifiedStudentName,
   authUser,
-  rbacLocked,
-  onSelectTab,
+  verifiedStudentName,
   onToggleLang,
   onToggleCurrency,
   onOpenVerify,
-  onOpenAuth,
+  onSignOut,
 }: NavbarProps) {
-  const t = I18N[lang];
-  const tabs: Array<{ id: RoleTab; label: string; icon: typeof Users }> = [
-    { id: "student", label: t.tabs.student, icon: Users },
-    { id: "restaurant", label: t.tabs.restaurant, icon: Store },
-    { id: "courier", label: t.tabs.courier, icon: Bike },
-    { id: "admin", label: t.tabs.admin, icon: ShieldCheck },
-  ];
-
-  const isTabLocked = (id: RoleTab) =>
-    Boolean(rbacLocked && authUser && authUser.role !== "admin" && authUser.role !== id);
+  const meta = ROLE_META[authUser.role];
+  const RoleIcon = meta.icon;
 
   return (
-    <header className="mb-6 flex flex-col gap-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-5 backdrop-blur">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-400">
-          <Sparkles className="h-3.5 w-3.5" /> {t.badge}
+    <header className="mb-5 rounded-2xl border border-slate-800 bg-slate-900/80 p-4 backdrop-blur sm:p-5">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        {/* Brand + Active Role Badge */}
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-400 to-teal-500 text-slate-950 shadow-lg shadow-emerald-500/20">
+            <Utensils className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-lg font-bold tracking-tight text-white sm:text-xl">
+                <span>Student Food AI</span>
+              </h1>
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${meta.badge}`}
+              >
+                <RoleIcon className="h-3 w-3" />
+                <span>{lang === "uz" ? meta.uz : meta.en}</span>
+              </span>
+            </div>
+            <div className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-slate-400">
+              <UserCircle2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              <span className="truncate font-medium text-slate-200">{authUser.fullName}</span>
+            </div>
+          </div>
         </div>
+
+        {/* Clean Action Pills */}
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-medium ${
-              dbConnected
-                ? "border border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
-                : "border border-amber-500/30 bg-amber-500/10 text-amber-300"
-            }`}
-          >
-            <Database className="h-3 w-3" />
-            <span>{dbConnected ? t.dbLive : t.dbDemo}</span>
-          </span>
-          <button
-            type="button"
-            onClick={onOpenVerify}
-            className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 font-medium text-sky-300 hover:bg-sky-500/20"
-          >
-            <GraduationCap className="h-3.5 w-3.5" />
-            <span>{verifiedStudentName ? t.verifiedStudent : t.verifyStudent}</span>
-          </button>
-          <button
-            type="button"
-            onClick={onOpenAuth}
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium ${
-              authUser
-                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
-                : "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
-            }`}
-          >
-            <UserCircle2 className="h-3.5 w-3.5" />
-            <span>
-              {authUser
-                ? `${authUser.role.toUpperCase()} · ${
-                    rbacLocked ? t.roleLockedPill : t.demoModePill
-                  }`
-                : t.signInBtn}
-            </span>
-          </button>
+          {authUser.role === "student" && onOpenVerify && (
+            <button
+              type="button"
+              onClick={onOpenVerify}
+              className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/10 px-3 py-1 font-medium text-sky-300 hover:bg-sky-500/20"
+            >
+              <GraduationCap className="h-3.5 w-3.5" />
+              <span>
+                {verifiedStudentName
+                  ? lang === "uz"
+                    ? "Talaba ID ✓"
+                    : "ID Verified ✓"
+                  : lang === "uz"
+                  ? "ID tasdiqlash"
+                  : "Verify ID"}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onToggleCurrency}
-            title={
-              lang === "uz"
-                ? "Avtomatik: O'zbekiston → so'm, chet el → USD. O'zgartirish uchun bosing."
-                : "Auto: UZ → so'm, Abroad → USD. Click to switch."
-            }
             className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 font-semibold text-amber-200 hover:bg-amber-500/20"
           >
             <Banknote className="h-3.5 w-3.5" />
@@ -126,42 +137,17 @@ export function Navbar({
             className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 font-semibold text-emerald-200 hover:bg-emerald-500/20"
           >
             <Globe className="h-3.5 w-3.5" />
-            <span>{t.langSwitchLabel}</span>
+            <span>{lang === "uz" ? "English" : "O'zbekcha"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-rose-500/10 px-3 py-1 font-semibold text-rose-300 hover:bg-rose-500/20"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            <span>{lang === "uz" ? "Chiqish" : "Sign Out"}</span>
           </button>
         </div>
-      </div>
-
-      <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
-            Student Food AI
-          </h1>
-          <p className="mt-1 text-sm text-slate-400">{t.subtitle}</p>
-        </div>
-        <nav className="flex flex-wrap gap-2" aria-label="Role selector">
-          {tabs.map(({ id, label, icon: Icon }) => {
-            const locked = isTabLocked(id);
-            return (
-              <button
-                key={id}
-                type="button"
-                disabled={locked}
-                title={locked ? `${t.roleLockedPill} (${authUser?.role})` : undefined}
-                onClick={() => onSelectTab(id)}
-                className={`flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition ${
-                  activeTab === id
-                    ? "bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20"
-                    : locked
-                    ? "cursor-not-allowed border border-slate-800 bg-slate-900/50 text-slate-600"
-                    : "border border-slate-700 bg-slate-800/70 text-slate-300 hover:bg-slate-800"
-                }`}
-              >
-                {locked ? <Lock className="h-3.5 w-3.5" /> : <Icon className="h-4 w-4" />}
-                <span>{label}</span>
-              </button>
-            );
-          })}
-        </nav>
       </div>
     </header>
   );

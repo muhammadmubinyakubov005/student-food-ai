@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { CurrencyCode, formatMoney } from "@/lib/currency";
 import { I18N, Lang } from "@/lib/i18n";
+import { ImpactCharts } from "./ImpactCharts";
 import {
   AuditLogItem,
   DisputeCase,
@@ -196,6 +197,14 @@ export function AdminDashboard({
               </div>
             ))}
           </div>
+
+          <ImpactCharts
+            impact={impact}
+            restaurants={restaurants}
+            lang={lang}
+            currency={currency}
+            uzsRate={uzsRate}
+          />
 
           <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
             <h3 className="mb-3 text-base font-semibold text-white">{t.disputeQueueTitle}</h3>

@@ -65,6 +65,7 @@ export function StudentMarketplace({
   const [sortBy, setSortBy] = useState<SortKey>("price");
 
   const onlineCouriersCount = couriers.filter((c) => c.isOnline).length;
+  const maxDiscount = batches.reduce((acc, b) => Math.max(acc, b.discountPercent), 0);
 
   const filteredBatches = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -91,6 +92,28 @@ export function StudentMarketplace({
 
   return (
     <section className="space-y-5">
+      {/* Visual Student Summary Strip */}
+      <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/75 p-3 text-center sm:p-4 sm:text-left">
+          <div className="text-xl font-bold text-emerald-400 sm:text-2xl">{batches.length}</div>
+          <div className="text-[11px] text-slate-400">
+            {lang === "uz" ? "Faol takliflar" : "Active Drops"}
+          </div>
+        </div>
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/75 p-3 text-center sm:p-4 sm:text-left">
+          <div className="text-xl font-bold text-amber-300 sm:text-2xl">-{maxDiscount}%</div>
+          <div className="text-[11px] text-slate-400">
+            {lang === "uz" ? "Maksimal chegirma" : "Top Discount"}
+          </div>
+        </div>
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/75 p-3 text-center sm:p-4 sm:text-left">
+          <div className="text-xl font-bold text-sky-400 sm:text-2xl">{orders.length}</div>
+          <div className="text-[11px] text-slate-400">
+            {lang === "uz" ? "Buyurtmalarim" : "My Orders"}
+          </div>
+        </div>
+      </div>
+
       {/* Compact 3-Step Guide */}
       <div className="grid gap-2 sm:grid-cols-3">
         {t.studentTabs.guideSteps.map((step, i) => (

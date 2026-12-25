@@ -20,6 +20,8 @@ import { VoiceRole, VoiceTranscriptEntry } from "@/lib/types";
 interface VoiceSandboxProps {
   lang: Lang;
   voiceRole: VoiceRole;
+  lockedRole?: VoiceRole;
+  showPriceSim?: boolean;
   voiceInput: string;
   voiceBusy: boolean;
   callBusy: boolean;
@@ -115,12 +117,12 @@ const QUICK_PRESETS: Record<Lang, Record<VoiceRole, Array<{ label: string; promp
     ],
     student: [
       {
-        label: "$3 gacha halol taom",
-        prompt: "3 dollargacha qanday issiq halol ovqat bor?",
+        label: "35 000 so'mgacha",
+        prompt: "35 000 so'mgacha qanday issiq halol ovqat bor?",
       },
       {
         label: "Eng arzonini band qil",
-        prompt: "3 dollargacha eng arzon halol ovqatni o'z idishim bilan olib ketishga band qil.",
+        prompt: "35 000 so'mgacha eng arzon halol ovqatni o'z idishim bilan olib ketishga band qil.",
       },
     ],
     courier: [
@@ -149,6 +151,8 @@ const QUICK_PRESETS: Record<Lang, Record<VoiceRole, Array<{ label: string; promp
 export function VoiceSandbox({
   lang,
   voiceRole,
+  lockedRole,
+  showPriceSim = true,
   voiceInput,
   voiceBusy,
   callBusy,
@@ -217,10 +221,13 @@ export function VoiceSandbox({
     }
   };
 
+  const activeRole = lockedRole ?? voiceRole;
   const tabItems: Array<{ id: SandboxTab; label: string; icon: typeof Mic }> = [
     { id: "ai", label: t.voicePanel.tabBrowserAi, icon: Mic },
     { id: "twilio", label: t.voicePanel.tabTwilioPhone, icon: PhoneOutgoing },
-    { id: "pricing", label: t.voicePanel.tabPriceSim, icon: TrendingDown },
+    ...(showPriceSim
+      ? [{ id: "pricing" as SandboxTab, label: t.voicePanel.tabPriceSim, icon: TrendingDown }]
+      : []),
   ];
 
   return (
@@ -315,7 +322,7 @@ export function VoiceSandbox({
               ))}
             </div>
 
-            {activeTab !== "pricing" && (
+            {activeTab !== "pricing" && !lockedRole && (
               <div className="flex flex-wrap items-center gap-1.5">
                 {ROLE_OPTIONS.map((r) => (
                   <button
@@ -323,7 +330,7 @@ export function VoiceSandbox({
                     type="button"
                     onClick={() => onChangeRole(r)}
                     className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
-                      voiceRole === r
+                      activeRole === r
                         ? "border border-sky-400/50 bg-sky-500/20 text-sky-200"
                         : "bg-slate-950/60 text-slate-400 hover:text-slate-200"
                     }`}
@@ -340,7 +347,7 @@ export function VoiceSandbox({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                 <span className="text-slate-400">{t.quickPresetsLabel}</span>
-                {QUICK_PRESETS[lang][voiceRole].map((preset) => (
+                {QUICK_PRESETS[lang][activeRole].map((preset) => (
                   <button
                     key={preset.label}
                     type="button"
