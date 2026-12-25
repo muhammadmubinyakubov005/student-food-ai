@@ -231,6 +231,15 @@ export interface UiStrings {
     offline: string;
     selectOrder: string;
     selfPickupNote: string;
+    streetStyle: string;
+    darkStyle: string;
+    myLocation: string;
+    centerCampus: string;
+    liveMoving: string;
+    distanceUnit: string;
+    gpsLocated: string;
+    gpsDenied: string;
+    realRoadRoute: string;
   };
   verifyModal: {
     title: string;
@@ -493,6 +502,15 @@ export const I18N: Record<Lang, UiStrings> = {
       offline: "OFFLINE",
       selectOrder: "Track:",
       selfPickupNote: "Self-Pickup route: walk directly from your dorm to the restaurant.",
+      streetStyle: "Street Map",
+      darkStyle: "Dark Map",
+      myLocation: "My GPS",
+      centerCampus: "Campus",
+      liveMoving: "LIVE GPS",
+      distanceUnit: "m",
+      gpsLocated: "Centered on your live GPS location.",
+      gpsDenied: "GPS permission blocked — staying on Tashkent TSUE Campus.",
+      realRoadRoute: "Real street route (OSRM)",
     },
     verifyModal: {
       title: "Student Verification",
@@ -770,6 +788,15 @@ export const I18N: Record<Lang, UiStrings> = {
       offline: "OFLAYN",
       selectOrder: "Kuzatish:",
       selfPickupNote: "O'zi olib ketish yo'li: yotoqxonadan to'g'ridan-to'g'ri restoranga boring.",
+      streetStyle: "Ko'cha xaritasi",
+      darkStyle: "Qorong'i",
+      myLocation: "Mening GPS",
+      centerCampus: "Kampus",
+      liveMoving: "JONLI GPS",
+      distanceUnit: "m",
+      gpsLocated: "Sizning haqiqiy GPS joylashuvingiz ko'rsatildi.",
+      gpsDenied: "GPS ruxsati berilmagan — Toshkent TDIU kampusi ko'rsatilmoqda.",
+      realRoadRoute: "Haqiqiy ko'cha marshruti (OSRM)",
     },
     verifyModal: {
       title: "Talabalikni Tasdiqlash",
