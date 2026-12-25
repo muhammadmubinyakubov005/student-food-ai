@@ -157,7 +157,7 @@ export function createApiRouter(broadcastState: () => void): Router {
       return;
     }
     try {
-      const dispute = store.resolveDispute(req.params.id, decision);
+      const dispute = store.resolveDispute(String(req.params.id), decision);
       broadcastState();
       res.json({ ...dispute, state: store.getSnapshot() });
     } catch (err) {
@@ -172,7 +172,7 @@ export function createApiRouter(broadcastState: () => void): Router {
       return;
     }
     try {
-      const rest = store.updateRestaurantStatus(req.params.id, status);
+      const rest = store.updateRestaurantStatus(String(req.params.id), status);
       broadcastState();
       res.json({ ...rest, state: store.getSnapshot() });
     } catch (err) {
@@ -187,7 +187,7 @@ export function createApiRouter(broadcastState: () => void): Router {
       return;
     }
     try {
-      const rest = store.updateRestaurantCommission(req.params.id, rate);
+      const rest = store.updateRestaurantCommission(String(req.params.id), rate);
       broadcastState();
       res.json({ ...rest, state: store.getSnapshot() });
     } catch (err) {
@@ -202,7 +202,7 @@ export function createApiRouter(broadcastState: () => void): Router {
       return;
     }
     try {
-      const student = store.verifyStudentApplication(req.params.id, status);
+      const student = store.verifyStudentApplication(String(req.params.id), status);
       broadcastState();
       res.json({ ...student, state: store.getSnapshot() });
     } catch (err) {

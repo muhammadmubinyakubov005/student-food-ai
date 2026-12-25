@@ -52,7 +52,8 @@ export function createPaymentsRouter(broadcastState: () => void): Router {
 
   router.post("/api/payments/:orderId/refund", requireAdminAuth, (req, res) => {
     const rawKey = String(req.headers["idempotency-key"] ?? "").trim();
-    const cacheKey = rawKey ? `refund:${req.params.orderId}:${rawKey}` : "";
+    const orderIdParam = String(req.params.orderId);
+    const cacheKey = rawKey ? `refund:${orderIdParam}:${rawKey}` : "";
     const cached = readIdempotency(cacheKey);
     if (cached) {
       res.setHeader("X-Idempotency-Replayed", "true");
@@ -65,7 +66,7 @@ export function createPaymentsRouter(broadcastState: () => void): Router {
       const amountUsd =
         req.body?.amountUsd !== undefined ? Number(req.body.amountUsd) : undefined;
       const order = store.refundOrder(
-        req.params.orderId,
+        orderIdParam,
         reason || "Admin refund issued",
         amountUsd
       );
