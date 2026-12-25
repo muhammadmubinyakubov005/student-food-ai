@@ -7,6 +7,10 @@ const port = Number((process.env.PORT ?? "8080").trim()) || 8080;
 const publicUrl = (process.env.PUBLIC_URL ?? `http://localhost:${port}`).trim().replace(/\/$/, "");
 const geminiApiKey = (process.env.GEMINI_API_KEY ?? "").trim();
 const geminiModel = (process.env.GEMINI_MODEL ?? "gemini-3.5-flash-lite").trim() || "gemini-3.5-flash-lite";
+const geminiTtsModel =
+  (process.env.GEMINI_TTS_MODEL ?? "gemini-3.8-flash-lite-tts").trim() ||
+  "gemini-3.8-flash-lite-tts";
+const geminiTtsVoice = (process.env.GEMINI_TTS_VOICE ?? "Sulafat").trim() || "Sulafat";
 const twilioAccountSid = (process.env.TWILIO_ACCOUNT_SID ?? "").trim();
 const twilioAuthToken = (process.env.TWILIO_AUTH_TOKEN ?? "").trim();
 const twilioPhoneNumber = (process.env.TWILIO_PHONE_NUMBER ?? "").trim();
@@ -28,6 +32,8 @@ export const config = {
   wsUrl: publicUrl.replace(/^http/, "ws"),
   geminiApiKey,
   geminiModel,
+  geminiTtsModel,
+  geminiTtsVoice,
   security: {
     strictRbac,
     adminApiKey,

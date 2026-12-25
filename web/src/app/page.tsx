@@ -72,26 +72,37 @@ import {
   WeeklyPayoutSummary,
 } from "@/lib/types";
 
-const DEFAULT_PROMPTS: Record<VoiceRole, string> = {
-  restaurant: "We have 10 portions of hot Samarkand plov left, halal, closing in 50 minutes.",
-  student: "What hot halal meal is available under $3?",
-  courier: "Accept the batch order SF-101 for Dorm #3",
-  safety_check: "Buyer is not opening door or giving PIN for SF-101",
+const DEFAULT_PROMPTS: Record<Lang, Record<VoiceRole, string>> = {
+  en: {
+    restaurant: "We have 10 portions of hot Samarkand plov left, halal, closing in 50 minutes.",
+    student: "What hot halal meal is available under $3?",
+    courier: "Accept the batch order SF-101 for Dorm #3",
+    safety_check: "Buyer is not opening door or giving PIN for SF-101",
+  },
+  uz: {
+    restaurant: "Bizda 10 porsiya issiq Samarqand palovi qoldi, halol, 50 daqiqada yopilamiz.",
+    student: "3 dollargacha qanday issiq halol ovqat bor?",
+    courier: "3-yotoqxona uchun SF-101 buyurtmasini qabul qilaman",
+    safety_check: "SF-101 buyurtmasida xaridor eshikni ochmayapti va PIN bermayapti",
+  },
 };
 
 const VALID_ROLES: RoleTab[] = ["student", "restaurant", "courier", "admin"];
 
-function speakText(text: string): void {
-  if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
-  try {
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = "en-US";
-    utter.rate = 1.03;
-    window.speechSynthesis.speak(utter);
-  } catch {
-    // Ignore browser audio errors silently
+function cleanSpeechText(raw: string): string {
+  return raw
+    .replace(/[*_`#>~]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function base64ToBlob(base64: string, mimeType: string): Blob {
+  const byteStr = atob(base64);
+  const bytes = new Uint8Array(byteStr.length);
+  for (let i = 0; i < byteStr.length; i++) {
+    bytes[i] = byteStr.charCodeAt(i);
   }
+  return new Blob([bytes], { type: mimeType });
 }
 
 export default function StudentFoodAIApp() {
@@ -134,7 +145,7 @@ export default function StudentFoodAIApp() {
   });
 
   const [voiceRole, setVoiceRole] = useState<VoiceRole>("restaurant");
-  const [voiceInput, setVoiceInput] = useState<string>(DEFAULT_PROMPTS.restaurant);
+  const [voiceInput, setVoiceInput] = useState<string>(DEFAULT_PROMPTS.en.restaurant);
   const [phoneNumber, setPhoneNumber] = useState<string>("+998200127556");
   const [voiceBusy, setVoiceBusy] = useState<boolean>(false);
   const [callBusy, setCallBusy] = useState<boolean>(false);
@@ -143,6 +154,10 @@ export default function StudentFoodAIApp() {
   const [publishBusy, setPublishBusy] = useState<boolean>(false);
   const [resetBusy, setResetBusy] = useState<boolean>(false);
   const [audioEnabled, setAudioEnabled] = useState<boolean>(true);
+  const [speaking, setSpeaking] = useState<boolean>(false);
+  const [voiceEngineLabel, setVoiceEngineLabel] = useState<string>("Gemini 3.8 HD Voice");
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
   const [transcript, setTranscript] = useState<VoiceTranscriptEntry[]>([
     {
       speaker: "ai",
@@ -809,13 +824,104 @@ export default function StudentFoodAIApp() {
     }
   };
 
+  const stopAiAudio = useCallback(() => {
+    if (audioElRef.current) {
+      audioElRef.current.pause();
+      audioElRef.current = null;
+    }
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    setSpeaking(false);
+  }, []);
+
+  const playBrowserFallbackSpeech = useCallback(
+    (text: string, targetLang: Lang) => {
+      if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+      try {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(cleanSpeechText(text));
+        utter.lang = targetLang === "uz" ? "uz-UZ" : "en-US";
+        utter.rate = 0.96;
+        utter.pitch = 1.0;
+
+        const voices = window.speechSynthesis.getVoices();
+        const preferred = voices.find((v) =>
+          targetLang === "uz"
+            ? v.lang.toLowerCase().startsWith("uz") || v.lang.toLowerCase().startsWith("tr")
+            : /natural|aria|jenny|google|samantha|microsoft/i.test(v.name) &&
+              v.lang.toLowerCase().startsWith("en")
+        );
+        if (preferred) {
+          utter.voice = preferred;
+        }
+
+        utter.onstart = () => setSpeaking(true);
+        utter.onend = () => setSpeaking(false);
+        utter.onerror = () => setSpeaking(false);
+        setVoiceEngineLabel("Browser Voice");
+        window.speechSynthesis.speak(utter);
+      } catch {
+        setSpeaking(false);
+      }
+    },
+    []
+  );
+
+  const playAiAudio = useCallback(
+    (text: string, targetLang: Lang, audioBase64?: string, audioMimeType?: string) => {
+      stopAiAudio();
+      if (!audioEnabled) return;
+
+      if (audioBase64) {
+        try {
+          const blob = base64ToBlob(audioBase64, audioMimeType || "audio/wav");
+          const url = URL.createObjectURL(blob);
+          const audio = new Audio(url);
+          audioElRef.current = audio;
+          audioUrlRef.current = url;
+          setVoiceEngineLabel("Gemini 3.8 HD Voice");
+          setSpeaking(true);
+          audio.onended = () => {
+            stopAiAudio();
+          };
+          audio.onerror = () => {
+            stopAiAudio();
+            playBrowserFallbackSpeech(text, targetLang);
+          };
+          void audio.play().catch(() => {
+            stopAiAudio();
+            playBrowserFallbackSpeech(text, targetLang);
+          });
+          return;
+        } catch {
+          // Fall through cleanly to browser voice
+        }
+      }
+
+      playBrowserFallbackSpeech(text, targetLang);
+    },
+    [audioEnabled, playBrowserFallbackSpeech, stopAiAudio]
+  );
+
+  useEffect(() => {
+    return () => {
+      stopAiAudio();
+    };
+  }, [stopAiAudio]);
+
   const handleRunVoice = async (overridePrompt?: string) => {
     const prompt = (overridePrompt ?? voiceInput).trim();
     if (!prompt) return;
+    stopAiAudio();
     setVoiceBusy(true);
     setTranscript((prev) => [...prev, { speaker: "caller", text: prompt }]);
 
-    const remote = await simulateVoiceTurn(voiceRole, prompt);
+    const remote = await simulateVoiceTurn(voiceRole, prompt, lang);
     if (remote) {
       applyRemoteSnapshot(remote.state);
       setTranscript((prev) => [
@@ -825,9 +931,13 @@ export default function StudentFoodAIApp() {
           : []),
         { speaker: "ai", text: remote.replyText },
       ]);
-      if (audioEnabled) speakText(remote.replyText);
+      playAiAudio(remote.replyText, lang, remote.audioBase64, remote.audioMimeType);
       if (remote.toolUsed === "publish_surplus_batch") {
-        showToast("Live surplus card updated in Student Marketplace!");
+        showToast(
+          lang === "uz"
+            ? "Yangi taom Talaba bozorida jonli paydo bo'ldi!"
+            : "Live surplus card updated in Student Marketplace!"
+        );
       }
       setVoiceBusy(false);
       return;
@@ -838,9 +948,10 @@ export default function StudentFoodAIApp() {
       const qty = qtyMatch ? Number(qtyMatch[1]) : 8;
       await addBatch({
         restaurantId: restaurants[0]?.id ?? "rest-1",
-        title: prompt.toLowerCase().includes("samsa")
-          ? "Tandoor Samsa Combo"
-          : "Evening Samarkand Plov",
+        title:
+          prompt.toLowerCase().includes("samsa") || prompt.toLowerCase().includes("somsa")
+            ? "Tandoor Samsa Combo"
+            : "Evening Samarkand Plov",
         quantity: qty,
         originalPrice: 4.4,
         minPrice: 1.35,
@@ -849,7 +960,10 @@ export default function StudentFoodAIApp() {
         allergens: ["halal"],
         sourceChannel: "voice_ai",
       });
-      const reply = `Published ${qty} fresh surplus portions live for verified students!`;
+      const reply =
+        lang === "uz"
+          ? `${qty} porsiya yangi taom talabalar uchun jonli joylashtirildi.`
+          : `Published ${qty} fresh surplus portions live for verified students!`;
       setTranscript((prev) => [
         ...prev,
         {
@@ -858,21 +972,28 @@ export default function StudentFoodAIApp() {
         },
         { speaker: "ai", text: reply },
       ]);
-      if (audioEnabled) speakText(reply);
+      playAiAudio(reply, lang);
     } else if (voiceRole === "student") {
       const cheapest = [...pricedBatches].sort((a, b) => a.currentPrice - b.currentPrice)[0];
       const reply = cheapest
-        ? `Best option is ${cheapest.title} at $${cheapest.currentPrice.toFixed(2)} (${cheapest.discountPercent}% off, ${cheapest.walkMinutes} min walk).`
+        ? lang === "uz"
+          ? `Eng yaxshi variant ${cheapest.title}, narxi ${cheapest.currentPrice.toFixed(2)} dollar.`
+          : `Best option is ${cheapest.title} at $${cheapest.currentPrice.toFixed(2)} (${cheapest.discountPercent}% off, ${cheapest.walkMinutes} min walk).`
+        : lang === "uz"
+        ? "Hozircha taomlar mavjud emas."
         : "No meals currently available.";
       setTranscript((prev) => [
         ...prev,
         { speaker: "tool", text: "search_student_meals(max_budget=3.00)" },
         { speaker: "ai", text: reply },
       ]);
-      if (audioEnabled) speakText(reply);
+      playAiAudio(reply, lang);
     } else if (voiceRole === "courier") {
       const openOrder = orders.find((o) => o.status !== "delivered");
-      const reply = `Assigned! Scan pickup QR ${openOrder?.pickupQrCode ?? "QR-101"} first, then verify buyer's 4-digit PIN BEFORE handing over food.`;
+      const reply =
+        lang === "uz"
+          ? `Biriktirildi! Avval ${openOrder?.pickupQrCode ?? "QR-101"} QR kodini skanerlang, keyin PIN kodni tekshiring.`
+          : `Assigned! Scan pickup QR ${openOrder?.pickupQrCode ?? "QR-101"} first, then verify buyer's 4-digit PIN BEFORE handing over food.`;
       setTranscript((prev) => [
         ...prev,
         {
@@ -881,16 +1002,19 @@ export default function StudentFoodAIApp() {
         },
         { speaker: "ai", text: reply },
       ]);
-      if (audioEnabled) speakText(reply);
+      playAiAudio(reply, lang);
     } else if (orders[0]) {
       await handleFlagPinIssue(orders[0]);
-      const reply = `Safety escalation logged for ${orders[0].orderCode}. Escrow frozen while Twilio calls the buyer.`;
+      const reply =
+        lang === "uz"
+          ? `${orders[0].orderCode} buyurtmasi bo'yicha xavfsizlik tekshiruvi ochildi.`
+          : `Safety escalation logged for ${orders[0].orderCode}. Escrow frozen while Twilio calls the buyer.`;
       setTranscript((prev) => [
         ...prev,
         { speaker: "tool", text: `escalate_dispute_or_delay(order='${orders[0].orderCode}')` },
         { speaker: "ai", text: reply },
       ]);
-      if (audioEnabled) speakText(reply);
+      playAiAudio(reply, lang);
     }
     setVoiceBusy(false);
   };
@@ -946,7 +1070,13 @@ export default function StudentFoodAIApp() {
         authUser={authUser}
         rbacLocked={rbacLocked}
         onSelectTab={setActiveTab}
-        onToggleLang={() => setLang((l) => (l === "en" ? "uz" : "en"))}
+        onToggleLang={() =>
+          setLang((l) => {
+            const next: Lang = l === "en" ? "uz" : "en";
+            setVoiceInput(DEFAULT_PROMPTS[next][voiceRole]);
+            return next;
+          })
+        }
         onOpenVerify={() => setVerifyOpen(true)}
         onOpenAuth={() => setAuthOpen(true)}
       />
@@ -959,6 +1089,8 @@ export default function StudentFoodAIApp() {
         callBusy={callBusy}
         smsBusy={smsBusy}
         audioEnabled={audioEnabled}
+        speaking={speaking}
+        voiceEngineLabel={voiceEngineLabel}
         wsConnected={wsConnected}
         transcript={transcript}
         timeShiftMin={timeShiftMin}
@@ -966,7 +1098,7 @@ export default function StudentFoodAIApp() {
         onChangePhone={setPhoneNumber}
         onChangeRole={(r) => {
           setVoiceRole(r);
-          setVoiceInput(DEFAULT_PROMPTS[r]);
+          setVoiceInput(DEFAULT_PROMPTS[lang][r]);
         }}
         onChangeInput={setVoiceInput}
         onRunVoice={(override) => void handleRunVoice(override)}
@@ -976,11 +1108,18 @@ export default function StudentFoodAIApp() {
           setTranscript([
             {
               speaker: "ai",
-              text: "Transcript cleared. Try a Quick Demo chip or type your next voice prompt!",
+              text:
+                lang === "uz"
+                  ? "Tarix tozalandi. Tez sinov tugmasini bosing yoki buyruq yozing!"
+                  : "Transcript cleared. Try a Quick Demo chip or type your next voice prompt!",
             },
           ])
         }
-        onToggleAudio={() => setAudioEnabled((a) => !a)}
+        onToggleAudio={() => {
+          if (audioEnabled) stopAiAudio();
+          setAudioEnabled((a) => !a);
+        }}
+        onStopAudio={stopAiAudio}
         onChangeTimeShift={setTimeShiftMin}
         onNotify={showToast}
       />

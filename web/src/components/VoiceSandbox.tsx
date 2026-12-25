@@ -8,6 +8,7 @@ import {
   Mic,
   PhoneCall,
   PhoneOutgoing,
+  Square,
   Trash2,
   TrendingDown,
   Volume2,
@@ -24,6 +25,8 @@ interface VoiceSandboxProps {
   callBusy: boolean;
   smsBusy: boolean;
   audioEnabled: boolean;
+  speaking: boolean;
+  voiceEngineLabel: string;
   wsConnected: boolean;
   transcript: VoiceTranscriptEntry[];
   timeShiftMin: number;
@@ -36,6 +39,7 @@ interface VoiceSandboxProps {
   onSendSms: (phone: string) => void;
   onClearTranscript: () => void;
   onToggleAudio: () => void;
+  onStopAudio: () => void;
   onChangeTimeShift: (mins: number) => void;
   onNotify: (msg: string) => void;
 }
@@ -55,47 +59,91 @@ type SandboxTab = "ai" | "twilio" | "pricing";
 
 const ROLE_OPTIONS: VoiceRole[] = ["restaurant", "student", "courier", "safety_check"];
 
-const QUICK_PRESETS: Record<VoiceRole, Array<{ label: string; prompt: string }>> = {
-  restaurant: [
-    {
-      label: "10x Plov (50m)",
-      prompt: "We have 10 portions of hot Samarkand plov left, halal, closing in 50 minutes.",
-    },
-    {
-      label: "6x Bakery Box",
-      prompt: "List 6 mystery bakery boxes closing in 40 minutes, original price 5 dollars.",
-    },
-  ],
-  student: [
-    {
-      label: "Hot halal < $3",
-      prompt: "What hot halal meal is available under $3?",
-    },
-    {
-      label: "Book cheapest",
-      prompt: "Book the cheapest halal meal under $3 for self pickup with my own container.",
-    },
-  ],
-  courier: [
-    {
-      label: "Accept SF-101",
-      prompt: "Accept the batch order SF-101 for Dorm #3.",
-    },
-    {
-      label: "Verify PIN 4829",
-      prompt: "Verify delivery PIN 4829 for SF-101.",
-    },
-  ],
-  safety_check: [
-    {
-      label: "Missing PIN SF-101",
-      prompt: "Buyer is not opening door or giving PIN for SF-101.",
-    },
-    {
-      label: "15m delay check",
-      prompt: "Courier is delayed 15 minutes on SF-101, run a safety check.",
-    },
-  ],
+const QUICK_PRESETS: Record<Lang, Record<VoiceRole, Array<{ label: string; prompt: string }>>> = {
+  en: {
+    restaurant: [
+      {
+        label: "10x Plov (50m)",
+        prompt: "We have 10 portions of hot Samarkand plov left, halal, closing in 50 minutes.",
+      },
+      {
+        label: "6x Bakery Box",
+        prompt: "List 6 mystery bakery boxes closing in 40 minutes, original price 5 dollars.",
+      },
+    ],
+    student: [
+      {
+        label: "Hot halal < $3",
+        prompt: "What hot halal meal is available under $3?",
+      },
+      {
+        label: "Book cheapest",
+        prompt: "Book the cheapest halal meal under $3 for self pickup with my own container.",
+      },
+    ],
+    courier: [
+      {
+        label: "Accept SF-101",
+        prompt: "Accept the batch order SF-101 for Dorm #3.",
+      },
+      {
+        label: "Verify PIN 4829",
+        prompt: "Verify delivery PIN 4829 for SF-101.",
+      },
+    ],
+    safety_check: [
+      {
+        label: "Missing PIN SF-101",
+        prompt: "Buyer is not opening door or giving PIN for SF-101.",
+      },
+      {
+        label: "15m delay check",
+        prompt: "Courier is delayed 15 minutes on SF-101, run a safety check.",
+      },
+    ],
+  },
+  uz: {
+    restaurant: [
+      {
+        label: "10 ta palov (50 daq)",
+        prompt: "Bizda 10 porsiya issiq Samarqand palovi qoldi, halol, 50 daqiqada yopilamiz.",
+      },
+      {
+        label: "6 ta pishiriq quti",
+        prompt: "6 ta pishiriq qutisi qoldi, 40 daqiqada yopilamiz, asl narxi 5 dollar.",
+      },
+    ],
+    student: [
+      {
+        label: "$3 gacha halol taom",
+        prompt: "3 dollargacha qanday issiq halol ovqat bor?",
+      },
+      {
+        label: "Eng arzonini band qil",
+        prompt: "3 dollargacha eng arzon halol ovqatni o'z idishim bilan olib ketishga band qil.",
+      },
+    ],
+    courier: [
+      {
+        label: "SF-101 ni qabul qil",
+        prompt: "3-yotoqxona uchun SF-101 buyurtmasini qabul qilaman.",
+      },
+      {
+        label: "PIN 4829 tekshir",
+        prompt: "SF-101 uchun 4829 PIN kodini tasdiqlang.",
+      },
+    ],
+    safety_check: [
+      {
+        label: "PIN bermayapti",
+        prompt: "SF-101 buyurtmasida xaridor eshikni ochmayapti va PIN bermayapti.",
+      },
+      {
+        label: "15 daqiqa kechikish",
+        prompt: "SF-101 yetkazish 15 daqiqaga kechikyapti, xavfsizlik tekshiruvini boshlang.",
+      },
+    ],
+  },
 };
 
 export function VoiceSandbox({
@@ -106,6 +154,8 @@ export function VoiceSandbox({
   callBusy,
   smsBusy,
   audioEnabled,
+  speaking,
+  voiceEngineLabel,
   wsConnected,
   transcript,
   timeShiftMin,
@@ -118,6 +168,7 @@ export function VoiceSandbox({
   onSendSms,
   onClearTranscript,
   onToggleAudio,
+  onStopAudio,
   onChangeTimeShift,
   onNotify,
 }: VoiceSandboxProps) {
@@ -149,7 +200,7 @@ export function VoiceSandbox({
     }
     try {
       const rec = new SR();
-      rec.lang = "en-US";
+      rec.lang = lang === "uz" ? "uz-UZ" : "en-US";
       setMicActive(true);
       rec.onresult = (ev: SpeechRecognitionResultEventLike) => {
         setMicActive(false);
@@ -192,12 +243,25 @@ export function VoiceSandbox({
               >
                 {wsConnected ? t.liveSyncOn : t.restMode}
               </span>
+              <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[10px] font-semibold text-sky-300">
+                {voiceEngineLabel}
+              </span>
             </div>
             <p className="text-xs text-slate-400">{t.voiceSub}</p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {speaking && (
+            <button
+              type="button"
+              onClick={onStopAudio}
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-500/50 bg-amber-500/20 px-2.5 py-1 text-xs font-semibold text-amber-300 hover:bg-amber-500/30"
+            >
+              <Square className="h-3 w-3 fill-amber-300" />
+              {lang === "uz" ? "To'xtatish" : "Stop"}
+            </button>
+          )}
           <button
             type="button"
             onClick={onToggleAudio}
@@ -276,7 +340,7 @@ export function VoiceSandbox({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                 <span className="text-slate-400">{t.quickPresetsLabel}</span>
-                {QUICK_PRESETS[voiceRole].map((preset) => (
+                {QUICK_PRESETS[lang][voiceRole].map((preset) => (
                   <button
                     key={preset.label}
                     type="button"

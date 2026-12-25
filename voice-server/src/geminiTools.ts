@@ -3,8 +3,11 @@ import { config } from "./config.js";
 import { store, StorageType } from "./store.js";
 
 export type VoiceRole = "restaurant" | "student" | "courier" | "safety_check";
+export type VoiceLang = "en" | "uz";
 
 const MODEL_NAME = config.geminiModel;
+const TTS_MODEL_NAME = config.geminiTtsModel;
+const TTS_VOICE_NAME = config.geminiTtsVoice;
 
 const VOICE_TOOLS = [
   {
@@ -93,9 +96,12 @@ const VOICE_TOOLS = [
   },
 ];
 
-function getSystemInstruction(role: VoiceRole): string {
-  const base =
-    "You are the real-time Twilio Voice AI coordinator for Student Food AI — a closed-loop campus marketplace connecting restaurants, verified students, and student couriers. Keep spoken responses concise (1-3 short sentences), warm, and easy to hear on a phone call. Never read markdown symbols.";
+function getSystemInstruction(role: VoiceRole, lang: VoiceLang = "en"): string {
+  const langRule =
+    lang === "uz"
+      ? "Reply ONLY in clear, natural, warm Uzbek (Latin script, no Russian/English mix unless dish or brand name). Write prices and codes naturally for speech (e.g., 'bir dollar to'qson sent', 'SF bir yuz bir'). Never read markdown symbols or asterisks."
+      : "Reply in clear, natural, warm English (1-2 short spoken sentences). Write prices naturally for speech. Never read markdown symbols, brackets, or asterisks.";
+  const base = `You are the real-time Twilio Voice AI coordinator for Student Food AI — a closed-loop campus marketplace connecting restaurants, verified students, and student couriers. ${langRule}`;
   if (role === "restaurant") {
     return `${base} You are speaking with a busy restaurant/choyxona owner closing soon. Capture dish name, portion quantity, closing minutes, storage type (hot/bakery/chilled), and allergens, then call publish_surplus_batch.`;
   }
@@ -159,8 +165,9 @@ export interface VoiceTurnResult {
  * Fallback deterministic intent parser so local judge/dev testing works even
  * before GEMINI_API_KEY is added to voice-server/.env.
  */
-function runLocalFallback(role: VoiceRole, prompt: string): VoiceTurnResult {
+function runLocalFallback(role: VoiceRole, prompt: string, lang: VoiceLang = "en"): VoiceTurnResult {
   const lower = prompt.toLowerCase();
+  const isUz = lang === "uz";
 
   if (role === "restaurant") {
     const qtyMatch = prompt.match(/(\d+)\s*(portion|porsiya|box|samsa|osh|plov|lagman|manti|piece|ta)?/i);
@@ -169,21 +176,23 @@ function runLocalFallback(role: VoiceRole, prompt: string): VoiceTurnResult {
     const minsLeft = minMatch ? Number(minMatch[1]) : 90;
     const dish =
       lower.includes("manti") ? "Steamed Beef Manti" :
-      lower.includes("samsa") ? "Tandoor Samsa Combo" :
-      lower.includes("bakery") || lower.includes("pastry") || lower.includes("bread") ? "Evening Mystery Bakery Box" :
+      lower.includes("samsa") || lower.includes("somsa") ? "Tandoor Samsa Combo" :
+      lower.includes("bakery") || lower.includes("pastry") || lower.includes("bread") || lower.includes("pishiriq") ? "Evening Mystery Bakery Box" :
       lower.includes("lagman") ? "Hot Lagman Bowl" :
       "Evening Samarkand Plov";
     const batch = store.publishBatch({
       title: dish,
       quantity: qty,
-      originalPrice: lower.includes("samsa") ? 2.8 : 4.2,
+      originalPrice: lower.includes("samsa") || lower.includes("somsa") ? 2.8 : 4.2,
       minutesUntilClose: minsLeft,
-      storageType: lower.includes("bakery") || lower.includes("samsa") ? "bakery" : "hot",
+      storageType: lower.includes("bakery") || lower.includes("samsa") || lower.includes("somsa") ? "bakery" : "hot",
       allergens: lower.includes("bakery") ? ["gluten", "dairy"] : ["halal"],
       sourceChannel: "voice_ai",
     });
     return {
-      replyText: `Got it! I published ${batch.initialQty} portions of ${batch.title} dynamically priced at $${batch.currentPrice.toFixed(2)} (${batch.discountPercent}% off, floor $${batch.minPrice.toFixed(2)}). Verified students can see it live right now.`,
+      replyText: isUz
+        ? `Tushundim! ${batch.initialQty} ta ${batch.title} taomi ${batch.currentPrice.toFixed(2)} dollar narxda (${batch.discountPercent} foiz chegirma bilan) talabalar uchun jonli joylashtirildi.`
+        : `Got it! I published ${batch.initialQty} portions of ${batch.title} dynamically priced at $${batch.currentPrice.toFixed(2)} (${batch.discountPercent}% off, floor $${batch.minPrice.toFixed(2)}). Verified students can see it live right now.`,
       toolUsed: "publish_surplus_batch",
       usedFallback: true,
     };
@@ -195,28 +204,34 @@ function runLocalFallback(role: VoiceRole, prompt: string): VoiceTurnResult {
     const meals = store.searchMeals(budget);
     if (!meals.length) {
       return {
-        replyText: `I couldn't find active meals under $${budget.toFixed(2)} right now. Check back in 15 minutes when dynamic discounts drop further!`,
+        replyText: isUz
+          ? `Hozir ${budget.toFixed(2)} dollargacha faol taom topilmadi. Birozdan keyin chegirmalar yana tushadi.`
+          : `I couldn't find active meals under $${budget.toFixed(2)} right now. Check back in 15 minutes when dynamic discounts drop further!`,
         toolUsed: "search_student_meals",
         usedFallback: true,
       };
     }
     const top = meals[0];
-    if (lower.includes("book") || lower.includes("order") || lower.includes("reserve") || lower.includes("buy") || lower.includes("yes")) {
+    if (lower.includes("book") || lower.includes("order") || lower.includes("reserve") || lower.includes("buy") || lower.includes("band") || lower.includes("zakaz") || lower.includes("yes")) {
       const order = store.createOrder({
         batchId: top.id,
         quantity: 1,
-        fulfillmentMode: lower.includes("deliver") ? "student_delivery" : "self_pickup",
-        bringOwnContainer: lower.includes("container"),
+        fulfillmentMode: lower.includes("deliver") || lower.includes("kuryer") ? "student_delivery" : "self_pickup",
+        bringOwnContainer: lower.includes("container") || lower.includes("idish"),
         sourceChannel: "voice_ai",
       });
       return {
-        replyText: `Booked! Order ${order.orderCode} for ${order.batchTitle} is reserved in Escrow for $${order.totalPaidUsd.toFixed(2)}. Your pickup QR is ${order.pickupQrCode} and your secret 4-digit delivery PIN is ${order.deliveryPin}.`,
+        replyText: isUz
+          ? `Buyurtma berildi! ${order.orderCode} raqamli buyurtmangiz Escrow hisobida band qilindi. Olish QR kodi ${order.pickupQrCode}, maxfiy PIN kodingiz ${order.deliveryPin}.`
+          : `Booked! Order ${order.orderCode} for ${order.batchTitle} is reserved in Escrow for $${order.totalPaidUsd.toFixed(2)}. Your pickup QR is ${order.pickupQrCode} and your secret 4-digit delivery PIN is ${order.deliveryPin}.`,
         toolUsed: "create_student_order",
         usedFallback: true,
       };
     }
     return {
-      replyText: `Best match under $${budget.toFixed(2)} is ${top.title} from ${top.restaurantName} at $${top.currentPrice.toFixed(2)} (${top.discountPercent}% off, ${top.walkMinutes} min walk). Say "book it" to hold it in Escrow.`,
+      replyText: isUz
+        ? `Eng mos variant ${top.restaurantName} dan ${top.title}, narxi ${top.currentPrice.toFixed(2)} dollar, ${top.walkMinutes} daqiqalik masofada. Band qilish uchun ayting.`
+        : `Best match under $${budget.toFixed(2)} is ${top.title} from ${top.restaurantName} at $${top.currentPrice.toFixed(2)} (${top.discountPercent}% off, ${top.walkMinutes} min walk). Say "book it" to hold it in Escrow.`,
       toolUsed: "search_student_meals",
       usedFallback: true,
     };
@@ -229,30 +244,38 @@ function runLocalFallback(role: VoiceRole, prompt: string): VoiceTurnResult {
       try {
         const done = store.verifyDeliveryPin(openOrder.id, pinMatch[1]);
         return {
-          replyText: `PIN verified! Handshake 2 complete for ${done.orderCode}. Escrow has been released and your earnings updated.`,
+          replyText: isUz
+            ? `PIN kod tasdiqlandi! ${done.orderCode} buyurtmasi muvaffaqiyatli yakunlandi va daromadingiz qo'shildi.`
+            : `PIN verified! Handshake 2 complete for ${done.orderCode}. Escrow has been released and your earnings updated.`,
           toolUsed: "verify_delivery_pin",
           usedFallback: true,
         };
       } catch (err) {
         return {
-          replyText: err instanceof Error ? err.message : "PIN did not match. Do not hand over the meal until PIN matches.",
+          replyText: err instanceof Error ? err.message : isUz ? "PIN kod noto'g'ri. Taomni topshirmang." : "PIN did not match. Do not hand over the meal until PIN matches.",
           toolUsed: "verify_delivery_pin",
           usedFallback: true,
         };
       }
     }
-    if (openOrder && (lower.includes("accept") || lower.includes("yes") || lower.includes("take") || lower.includes("ok"))) {
+    if (openOrder && (lower.includes("accept") || lower.includes("yes") || lower.includes("take") || lower.includes("qabul") || lower.includes("ok"))) {
       const assigned = store.acceptCourierBatch("cour-1", openOrder.id);
       return {
-        replyText: `Awesome! ${assigned.orderCode} is assigned to you. Step 1: scan pickup QR ${assigned.pickupQrCode} at ${assigned.restaurantName}. Step 2: verify the buyer's 4-digit PIN BEFORE handing over the meal.`,
+        replyText: isUz
+          ? `Ajoyib! ${assigned.orderCode} buyurtmasi sizga biriktirildi. Avval ${assigned.pickupQrCode} QR kodini skanerlang, keyin xaridorning PIN kodini tasdiqlang.`
+          : `Awesome! ${assigned.orderCode} is assigned to you. Step 1: scan pickup QR ${assigned.pickupQrCode} at ${assigned.restaurantName}. Step 2: verify the buyer's 4-digit PIN BEFORE handing over the meal.`,
         toolUsed: "accept_courier_batch",
         usedFallback: true,
       };
     }
     return {
       replyText: openOrder
-        ? `Batch alert: ${openOrder.orderCode} at ${openOrder.restaurantName} to ${openOrder.studentDorm}, 6-minute walk. Say "accept" to lock it in.`
-        : "There are no pending student delivery batches right now. You will receive a call as soon as a dorm batch forms.",
+        ? isUz
+          ? `Yangi buyurtma bor: ${openOrder.orderCode}, ${openOrder.restaurantName} dan ${openOrder.studentDorm} gacha. Qabul qilasizmi?`
+          : `Batch alert: ${openOrder.orderCode} at ${openOrder.restaurantName} to ${openOrder.studentDorm}, 6-minute walk. Say "accept" to lock it in.`
+        : isUz
+          ? "Hozircha kutayotgan kuryer buyurtmalari yo'q."
+          : "There are no pending student delivery batches right now. You will receive a call as soon as a dorm batch forms.",
       usedFallback: true,
     };
   }
@@ -261,13 +284,17 @@ function runLocalFallback(role: VoiceRole, prompt: string): VoiceTurnResult {
   if (flaggedOrder) {
     store.flagPinIssue(flaggedOrder.id);
     return {
-      replyText: `Safety escalation logged for ${flaggedOrder.orderCode}. Escrow is frozen while we place a 30-second verification call to the buyer.`,
+      replyText: isUz
+        ? `${flaggedOrder.orderCode} buyurtmasi bo'yicha xavfsizlik tekshiruvi ochildi. Escrow vaqtincha muzlatildi.`
+        : `Safety escalation logged for ${flaggedOrder.orderCode}. Escrow is frozen while we place a 30-second verification call to the buyer.`,
       toolUsed: "escalate_dispute_or_delay",
       usedFallback: true,
     };
   }
   return {
-    replyText: "All active deliveries are currently on schedule with no safety escalations.",
+    replyText: isUz
+      ? "Barcha faol yetkazishlar jadval bo'yicha ketmoqda."
+      : "All active deliveries are currently on schedule with no safety escalations.",
     usedFallback: true,
   };
 }
@@ -283,6 +310,93 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   ]);
 }
 
+export function cleanTextForSpeech(raw: string): string {
+  return raw
+    .replace(/[*_`#>~]+/g, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export interface SynthesizedAudio {
+  audioBase64: string;
+  mimeType: string;
+  model: string;
+  voice: string;
+}
+
+const TTS_TIMEOUT_MS = 12_000;
+
+/**
+ * Generates crisp natural neural speech using Gemini 3.8 Flash-Lite TTS (Interactions API v1beta).
+ * Returns null gracefully if no key is configured or TTS times out so callers can fall back cleanly.
+ */
+export async function synthesizeVoiceAudio(
+  rawText: string,
+  lang: VoiceLang = "en"
+): Promise<SynthesizedAudio | null> {
+  const apiKey = config.geminiApiKey;
+  if (!apiKey || apiKey === "your_gemini_api_key_here") return null;
+
+  const text = cleanTextForSpeech(rawText);
+  if (!text) return null;
+
+  const startedAt = Date.now();
+  const style =
+    lang === "uz"
+      ? "warm, clear, natural Uzbek conversational tone at a steady pace"
+      : "warm, clear, friendly natural conversational tone at a steady pace";
+
+  try {
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { apiVersion: "v1beta", timeout: TTS_TIMEOUT_MS },
+    });
+
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model: TTS_MODEL_NAME,
+        store: false,
+        input: [
+          {
+            type: "text",
+            text,
+            annotations: [{ type: "speech_metadata", style }],
+          },
+        ] as unknown as string,
+        response_format: { type: "audio" } as unknown as Record<string, unknown>,
+        generation_config: {
+          speech_config: [{ voice: TTS_VOICE_NAME }],
+        } as unknown as Record<string, unknown>,
+      }),
+      TTS_TIMEOUT_MS
+    );
+
+    const outAudio = interaction.output_audio;
+    if (outAudio?.data) {
+      console.log(
+        `[TTS] ok ms=${Date.now() - startedAt} model=${TTS_MODEL_NAME} voice=${TTS_VOICE_NAME} mime=${outAudio.mime_type ?? "audio/wav"} bytes=${outAudio.data.length}`
+      );
+      return {
+        audioBase64: outAudio.data,
+        mimeType: outAudio.mime_type ?? "audio/wav",
+        model: TTS_MODEL_NAME,
+        voice: TTS_VOICE_NAME,
+      };
+    }
+
+    console.warn(`[TTS] no output_audio returned ms=${Date.now() - startedAt}`);
+    return null;
+  } catch (err) {
+    console.warn(
+      `[TTS] fallback to browser voice (${Date.now() - startedAt}ms): ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+    return null;
+  }
+}
+
 /**
  * Executes one conversational turn using the official @google/genai Interactions API
  * with a strict 10-second timeout so Twilio webhooks never hang.
@@ -290,14 +404,16 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 export async function runVoiceTurn(params: {
   role: VoiceRole;
   userPrompt: string;
+  lang?: VoiceLang;
   previousInteractionId?: string;
 }): Promise<VoiceTurnResult> {
   const startedAt = Date.now();
+  const lang: VoiceLang = params.lang === "uz" ? "uz" : "en";
   const apiKey = config.geminiApiKey;
-  console.log(`[VoiceAI] start role=${params.role} model=${MODEL_NAME}`);
+  console.log(`[VoiceAI] start role=${params.role} lang=${lang} model=${MODEL_NAME}`);
 
   if (!apiKey || apiKey === "your_gemini_api_key_here") {
-    const res = runLocalFallback(params.role, params.userPrompt);
+    const res = runLocalFallback(params.role, params.userPrompt, lang);
     console.log(`[VoiceAI] done ms=${Date.now() - startedAt} usedFallback=true (no key) tool=${res.toolUsed ?? "none"}`);
     return res;
   }
@@ -307,7 +423,7 @@ export async function runVoiceTurn(params: {
     const interaction = await withTimeout(
       ai.interactions.create({
         model: MODEL_NAME,
-        system_instruction: getSystemInstruction(params.role),
+        system_instruction: getSystemInstruction(params.role, lang),
         input: params.userPrompt,
         tools: VOICE_TOOLS,
         ...(params.previousInteractionId ? { previous_interaction_id: params.previousInteractionId } : {}),
@@ -324,7 +440,7 @@ export async function runVoiceTurn(params: {
       const finalInteraction = await withTimeout(
         ai.interactions.create({
           model: MODEL_NAME,
-          system_instruction: getSystemInstruction(params.role),
+          system_instruction: getSystemInstruction(params.role, lang),
           previous_interaction_id: interaction.id,
           tools: VOICE_TOOLS,
           input: [
@@ -356,7 +472,7 @@ export async function runVoiceTurn(params: {
     };
   } catch (err) {
     console.error("[VoiceAI] Gemini error:", err instanceof Error ? err.message : String(err));
-    const res = runLocalFallback(params.role, params.userPrompt);
+    const res = runLocalFallback(params.role, params.userPrompt, lang);
     console.log(`[VoiceAI] done ms=${Date.now() - startedAt} usedFallback=true tool=${res.toolUsed ?? "none"}`);
     return res;
   }

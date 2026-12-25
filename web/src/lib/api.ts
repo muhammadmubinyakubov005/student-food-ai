@@ -118,6 +118,10 @@ export interface SimulateVoiceResponse {
   replyText: string;
   toolUsed?: string;
   usedFallback?: boolean;
+  audioBase64?: string;
+  audioMimeType?: string;
+  ttsModel?: string;
+  ttsVoice?: string;
   state?: RemoteSnapshot;
 }
 
@@ -384,15 +388,16 @@ export async function resetRemoteDemo(): Promise<ApiResult<{ ok: boolean; state?
 
 export async function simulateVoiceTurn(
   role: VoiceRole,
-  prompt: string
+  prompt: string,
+  lang: "en" | "uz" = "en"
 ): Promise<SimulateVoiceResponse | null> {
   const res = await fetchJson<SimulateVoiceResponse>(
     "/api/voice/simulate",
     {
       method: "POST",
-      body: JSON.stringify({ role, prompt }),
+      body: JSON.stringify({ role, prompt, lang, includeAudio: true }),
     },
-    18000
+    26000
   );
   return res.ok ? res.data ?? null : null;
 }

@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { config } from "../config.js";
 import { store } from "../store.js";
-import { runVoiceTurn, VoiceRole } from "../geminiTools.js";
+import { runVoiceTurn, synthesizeVoiceAudio, VoiceLang, VoiceRole } from "../geminiTools.js";
 import { requireAdminAuth } from "../middleware/security.js";
 import { getSupabasePersistenceStatus } from "../supabaseSync.js";
 
@@ -13,6 +13,8 @@ export function createApiRouter(broadcastState: () => void): Router {
       ok: true,
       service: "student-food-ai-voice-server",
       model: config.geminiModel,
+      ttsModel: config.geminiTtsModel,
+      ttsVoice: config.geminiTtsVoice,
       twilioConfigured: config.twilio.isConfigured,
       supabaseConfigured: config.supabase.isConfigured,
       persistenceMode: config.supabase.isConfigured ? "supabase_postgres" : "in_memory_demo",
@@ -218,6 +220,8 @@ export function createApiRouter(broadcastState: () => void): Router {
 
   router.post("/api/voice/simulate", async (req, res) => {
     const role = (req.body.role as VoiceRole) ?? "restaurant";
+    const lang: VoiceLang = req.body.lang === "uz" ? "uz" : "en";
+    const includeAudio = req.body.includeAudio !== false;
     const prompt = String(req.body.prompt ?? "").trim();
     if (!prompt) {
       res.status(400).json({ error: "prompt is required" });
@@ -226,14 +230,17 @@ export function createApiRouter(broadcastState: () => void): Router {
 
     const result = await runVoiceTurn({
       role,
+      lang,
       userPrompt: prompt,
       previousInteractionId: req.body.previousInteractionId,
     });
 
+    const tts = includeAudio ? await synthesizeVoiceAudio(result.replyText, lang) : null;
+
     const log = store.addVoiceLog({
       role,
       direction: "browser_sandbox",
-      callerLabel: `Judge Sandbox (${role})`,
+      callerLabel: `Judge Sandbox (${role}, ${lang.toUpperCase()})`,
       summary: result.toolUsed ? `Executed ${result.toolUsed}` : "Voice conversation turn",
       toolCallName: result.toolUsed,
       transcript: [
@@ -244,7 +251,30 @@ export function createApiRouter(broadcastState: () => void): Router {
     });
 
     broadcastState();
-    res.json({ ...result, log, state: store.getSnapshot() });
+    res.json({
+      ...result,
+      audioBase64: tts?.audioBase64,
+      audioMimeType: tts?.mimeType,
+      ttsModel: tts?.model,
+      ttsVoice: tts?.voice,
+      log,
+      state: store.getSnapshot(),
+    });
+  });
+
+  router.post("/api/voice/tts", async (req, res) => {
+    const text = String(req.body?.text ?? "").trim();
+    const lang: VoiceLang = req.body?.lang === "uz" ? "uz" : "en";
+    if (!text) {
+      res.status(400).json({ error: "text is required" });
+      return;
+    }
+    const tts = await synthesizeVoiceAudio(text, lang);
+    if (!tts) {
+      res.status(503).json({ error: "Neural TTS unavailable; use browser voice fallback." });
+      return;
+    }
+    res.json({ ok: true, ...tts });
   });
 
   return router;
