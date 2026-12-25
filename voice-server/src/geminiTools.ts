@@ -195,7 +195,6 @@ async function executeTool(
             fulfillmentMode:
               (args.fulfillment_mode as "self_pickup" | "student_delivery") ?? "self_pickup",
             bringOwnContainer: Boolean(args.bring_own_container),
-            studentDorm: String(args.student_dorm ?? "Dorm #3, Room 210"),
             paymentMethod: "card_p2p",
             sourceChannel: "voice_ai",
           });
