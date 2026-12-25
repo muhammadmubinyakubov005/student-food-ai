@@ -326,6 +326,8 @@ export interface SynthesizedAudio {
 }
 
 const TTS_TIMEOUT_MS = 20_000;
+const TTS_COOLDOWN_MS = 5 * 60_000;
+let ttsCooldownUntil = 0;
 
 /**
  * Generates crisp natural neural speech using Gemini 3.8 Flash-Lite TTS (Interactions API v1beta).
@@ -338,6 +340,10 @@ export async function synthesizeVoiceAudio(
 ): Promise<SynthesizedAudio | null> {
   const apiKey = config.geminiApiKey;
   if (!apiKey || apiKey === "your_gemini_api_key_here") return null;
+
+  if (Date.now() < ttsCooldownUntil) {
+    return null;
+  }
 
   const text = cleanTextForSpeech(rawText);
   if (!text) return null;
@@ -375,6 +381,7 @@ export async function synthesizeVoiceAudio(
 
     const outAudio = interaction.output_audio;
     if (outAudio?.data) {
+      ttsCooldownUntil = 0;
       console.log(
         `[TTS] ok ms=${Date.now() - startedAt} model=${TTS_MODEL_NAME} voice=${TTS_VOICE_NAME} mime=${outAudio.mime_type ?? "audio/wav"} bytes=${outAudio.data.length}`
       );
@@ -386,11 +393,13 @@ export async function synthesizeVoiceAudio(
       };
     }
 
-    console.warn(`[TTS] no output_audio returned ms=${Date.now() - startedAt}`);
+    ttsCooldownUntil = Date.now() + TTS_COOLDOWN_MS;
+    console.warn(`[TTS] no output_audio returned ms=${Date.now() - startedAt}; entering 5m cooldown`);
     return null;
   } catch (err) {
+    ttsCooldownUntil = Date.now() + TTS_COOLDOWN_MS;
     console.warn(
-      `[TTS] fallback to browser voice (${Date.now() - startedAt}ms): ${
+      `[TTS] entering 5m cooldown due to error/quota (${Date.now() - startedAt}ms): ${
         err instanceof Error ? err.message : String(err)
       }`
     );

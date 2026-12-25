@@ -212,9 +212,9 @@ function getCachedAudio(id: string): Buffer | null {
 function buildFallbackSay(text: string, lang: VoiceLang): string {
   const safe = escapeXml(text);
   if (lang === "uz") {
-    return `<Say language="tr-TR" voice="Google.tr-TR-Standard-A">${safe}</Say>`;
+    return `<Say language="tr-TR" voice="Polly.Filiz">${safe}</Say>`;
   }
-  return `<Say language="en-US" voice="Google.en-US-Neural2-F">${safe}</Say>`;
+  return `<Say language="en-US" voice="Polly.Joanna">${safe}</Say>`;
 }
 
 async function buildPromptTag(
