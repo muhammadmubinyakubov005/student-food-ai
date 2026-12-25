@@ -38,7 +38,6 @@ import {
 } from "@/lib/api";
 import { CurrencyCode, DEFAULT_UZS_RATE, formatMoney } from "@/lib/currency";
 import { Lang } from "@/lib/i18n";
-import { STUDENT_DELIVERY_FEE_USD } from "@/lib/pricing";
 import {
   INITIAL_BATCHES,
   INITIAL_COURIER,
@@ -576,35 +575,11 @@ export function useMarketplaceState() {
       return;
     }
 
-    const rest = restaurants.find((r) => r.id === payload.restaurantId) ?? restaurants[0];
-    const newBatch: FoodBatch = {
-      id: `batch-${Date.now()}`,
-      restaurantId: rest.id,
-      restaurantName: rest.name,
-      title: payload.title,
-      storageType: payload.storageType,
-      dietaryTags: payload.dietaryTags ?? [],
-      allergens: payload.allergens,
-      cookedAt: "20:20",
-      expiresAt: "23:10",
-      minutesLeft: payload.minutesLeft,
-      totalWindowMinutes: Math.max(payload.minutesLeft, 120),
-      originalPrice: payload.originalPrice,
-      minPrice: payload.minPrice,
-      initialQty: payload.quantity,
-      remainingQty: payload.quantity,
-      distanceKm: rest.distanceKm,
-      walkMinutes: rest.walkMinutes,
-      freshnessScore: rest.freshnessScore,
-      verifiedFresh: rest.verifiedFresh,
-      sourceChannel: payload.sourceChannel,
-      status: "active",
-    };
-    setBatches((prev) => [newBatch, ...prev]);
     showToast(
-      lang === "uz"
-        ? `${newBatch.initialQty}x ${newBatch.title} qo'shildi.`
-        : `Published ${newBatch.initialQty}x ${newBatch.title}.`
+      remote.error ??
+        (lang === "uz"
+          ? "Taomni serverga joylashtirib bo'lmadi."
+          : "Could not publish batch to server.")
     );
   };
 
@@ -674,63 +649,15 @@ export function useMarketplaceState() {
       return;
     }
 
-    const ecoDiscount =
-      mode === "self_pickup" && ownContainer ? Number((target.currentPrice * 0.05).toFixed(2)) : 0;
-    const deliveryFee = mode === "student_delivery" ? STUDENT_DELIVERY_FEE_USD : 0;
-    const pin = String(1000 + Math.floor(Math.random() * 9000));
-    const code = `SF-${100 + orders.length + 1}`;
-    const createdMs = Date.now();
-
-    setBatches((prev) =>
-      prev.map((b) =>
-        b.id === batchId
-          ? {
-              ...b,
-              remainingQty: b.remainingQty - 1,
-              status: b.remainingQty - 1 === 0 ? "sold_out" : "active",
-            }
-          : b
-      )
-    );
-
-    const newOrder: OrderItem = {
-      id: `ord-${createdMs}`,
-      orderCode: code,
-      batchId: target.id,
-      batchTitle: target.title,
-      restaurantName: target.restaurantName,
-      studentName: verifiedStudent.fullName,
-      studentDorm: verifiedStudent.dormRoom,
-      quantity: 1,
-      fulfillmentMode: mode,
-      bringOwnContainer: mode === "self_pickup" && ownContainer,
-      unitPriceUsd: target.currentPrice,
-      ecoDiscountUsd: ecoDiscount,
-      deliveryFeeUsd: deliveryFee,
-      totalPaidUsd: Number((target.currentPrice - ecoDiscount + deliveryFee).toFixed(2)),
-      pickupQrCode: `QR-${code}`,
-      deliveryPin: pin,
-      courierName: mode === "student_delivery" && courier.isOnline ? courier.name : null,
-      status:
-        mode === "student_delivery"
-          ? courier.isOnline
-            ? "courier_assigned"
-            : "batched_for_courier"
-          : "reserved",
-      escrowStatus: "held",
-      pinIssueFlagged: false,
-      paymentMethod,
-      paymentRef: paymentRef ?? null,
-      createdAt: new Date(createdMs).toISOString(),
-      cancelDeadlineAt: new Date(createdMs + 3 * 60_000).toISOString(),
-      cancelledAt: null,
-    };
-
-    setOrders((prev) => [newOrder, ...prev]);
+    // Never fabricate a fake local order or fake PIN when the backend rejects or fails
+    if (remote.error && /student|tasdiq|verif/i.test(remote.error)) {
+      setVerifyOpen(true);
+    }
     showToast(
-      lang === "uz"
-        ? `Buyurtma ${code} band qilindi! Maxfiy PIN: ${pin} (3 daqiqa ichida bekor qilish mumkin)`
-        : `Order ${code} confirmed! Delivery PIN: ${pin} (3-min cancel window)`
+      remote.error ??
+        (lang === "uz"
+          ? "Buyurtmani serverda yaratib bo'lmadi. Qayta urinib ko'ring."
+          : "Could not create order on server. Please try again.")
     );
   };
 

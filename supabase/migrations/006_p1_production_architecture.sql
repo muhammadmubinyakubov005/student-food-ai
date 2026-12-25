@@ -87,6 +87,11 @@ CREATE POLICY "students_self_insert"
         AND verification_state = 'pending'
         AND daily_order_limit <= 2
         AND false_report_count = 0
+        AND zero_waste_points = 0
+        AND total_saved_usd = 0
+        AND meals_rescued = 0
+        AND verified_by_admin IS NULL
+        AND verified_at IS NULL
     );
 
 DROP POLICY IF EXISTS "students_self_update" ON public.students;
@@ -185,6 +190,9 @@ CREATE POLICY "restaurants_owner_insert"
             WHERE u.id = owner_user_id AND u.auth_user_id = (SELECT auth.uid())
         )
         AND verification_state = 'pending'
+        AND red_strikes = 0
+        AND total_recovered_usd = 0
+        AND commission_rate = 0.12
     );
 
 CREATE OR REPLACE FUNCTION public.protect_restaurant_privileged_columns()
@@ -219,6 +227,7 @@ REVOKE ALL ON public.audit_logs FROM anon;
 REVOKE INSERT, UPDATE, DELETE ON public.audit_logs FROM authenticated;
 REVOKE ALL ON public.payments, public.transactions, public.payouts, public.refunds FROM anon;
 REVOKE INSERT, UPDATE, DELETE ON public.payments, public.transactions, public.payouts, public.refunds FROM authenticated;
+REVOKE INSERT, UPDATE, DELETE ON public.orders, public.order_items FROM authenticated;
 REVOKE ALL ON public.users, public.students, public.couriers, public.voice_logs FROM anon;
 
 -- ----------------------------------------------------------------------------

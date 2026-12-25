@@ -441,7 +441,9 @@ export function createApiRouter(
       const actor = await resolveActorFromRequest(req);
       try {
         const courierId = String(req.params.id ?? "");
-        const courier = store.signCourierAgreement(courierId);
+        const courier = isPgConfigured()
+          ? await pgRepo.signCourierAgreement(actor, courierId)
+          : store.signCourierAgreement(courierId);
         broadcastState();
         res.json({ ...courier, state: await snapshotFor(actor) });
       } catch (err) {
@@ -510,7 +512,10 @@ export function createApiRouter(
       return;
     }
     try {
-      const rest = store.updateRestaurantStatus(String(req.params.id ?? ""), status);
+      const restId = String(req.params.id ?? "");
+      const rest = isPgConfigured()
+        ? await pgRepo.updateRestaurantStatus(actor, restId, status)
+        : store.updateRestaurantStatus(restId, status);
       broadcastState();
       res.json({ ...rest, state: await snapshotFor(actor) });
     } catch (err) {
@@ -526,7 +531,10 @@ export function createApiRouter(
       return;
     }
     try {
-      const rest = store.updateRestaurantCommission(String(req.params.id ?? ""), rate);
+      const restId = String(req.params.id ?? "");
+      const rest = isPgConfigured()
+        ? await pgRepo.updateRestaurantCommission(actor, restId, rate)
+        : store.updateRestaurantCommission(restId, rate);
       broadcastState();
       res.json({ ...rest, state: await snapshotFor(actor) });
     } catch (err) {
@@ -604,7 +612,7 @@ export function createApiRouter(
 
     const logEntry = {
       role: requestedRole,
-      direction: "browser_sandbox",
+      direction: "browser_sandbox" as const,
       callerLabel: `Authenticated (${actor.role}, ${lang.toUpperCase()})`,
       summary: result.toolUsed ? `Executed ${result.toolUsed}` : "Voice conversation turn",
       toolCallName: result.toolUsed,

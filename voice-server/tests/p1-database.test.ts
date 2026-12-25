@@ -230,6 +230,7 @@ describe("P1 Production PostgreSQL Architecture (15 Tests)", { skip: !DB_URL }, 
         public.refunds, public.audit_logs, public.users, public.students, public.couriers,
         public.voice_logs FROM anon;
       REVOKE INSERT, UPDATE, DELETE ON public.audit_logs FROM authenticated;
+      REVOKE INSERT, UPDATE, DELETE ON public.orders, public.order_items FROM authenticated;
     `);
 
     // Seed isolated test accounts
@@ -577,6 +578,27 @@ describe("P1 Production PostgreSQL Architecture (15 Tests)", { skip: !DB_URL }, 
       const rpcRes = await client.query<{ pin: string }>(`SELECT public.get_my_order_pin($1) AS pin`, [orderAId]);
       assert.equal(rpcRes.rows[0].pin, orderAPin);
 
+      // Direct INSERT into public.orders blocked by minimal privilege revocation
+      await assert.rejects(
+        () =>
+          client.query(
+            `INSERT INTO public.orders (order_code, student_id, restaurant_id, food_subtotal_usd, total_paid_usd, pickup_qr_code, delivery_pin)
+             VALUES ('SF-DIRECT-BYPASS', $1, $2, 1, 1, 'QR-BYP', '9999')`,
+            [IDS.studA, IDS.restA]
+          ),
+        /permission denied/i
+      );
+
+      // Self-verifying student record blocked by privileged-column trigger
+      await assert.rejects(
+        () =>
+          client.query(
+            `UPDATE public.students SET verification_state = 'rejected' WHERE user_id = $1`,
+            [IDS.userStudA]
+          ),
+        /student verification and metrics are server-controlled/i
+      );
+
       await client.query("ROLLBACK");
     } finally {
       client.release();
@@ -597,13 +619,19 @@ describe("P1 Production PostgreSQL Architecture (15 Tests)", { skip: !DB_URL }, 
     }
   });
 
-  it("10. Server restart persistence (close server #1, boot fresh server #2 -> DB state intact)", async () => {
+  it("10. Server restart persistence (close server #1 + DB pool #1, boot fresh pool #2 + server #2 -> DB state intact)", async () => {
     await srv.close();
+    await closeDbPool();
+    pool = new Pool({ connectionString: DB_URL });
+    setDbPoolForTest(pool);
     srv = await startTestServer();
     const stateAdmin = await req(srv.url, "/api/state", { token: "tok-admin" });
     assert.equal(stateAdmin.status, 200);
-    const persisted = (stateAdmin.body.orders as Array<{ id: string }>).find((o) => o.id === orderAId);
-    assert.ok(persisted, "Order must survive full server restart");
+    const persisted = (stateAdmin.body.orders as Array<{ id: string; batchTitle: string }>).find(
+      (o) => o.id === orderAId
+    );
+    assert.ok(persisted, "Order must survive full server + DB pool restart");
+    assert.equal(persisted?.batchTitle, "Plov A");
   });
 
   it("11. Database transaction rollback & Migration 006 rollback/re-apply preserves data", async () => {

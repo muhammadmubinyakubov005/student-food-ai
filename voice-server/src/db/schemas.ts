@@ -92,12 +92,15 @@ export const disputeResolveSchema = z.object({
   note: z.string().trim().max(300).optional(),
 });
 
-export function parseWithZod<T>(schema: z.ZodType<T>, input: unknown): T {
+export function parseWithZod<S extends z.ZodTypeAny>(
+  schema: S,
+  input: unknown
+): z.output<S> {
   const result = schema.safeParse(input);
   if (!result.success) {
     const first = result.error.issues[0];
     const field = first?.path.length ? `${first.path.join(".")}: ` : "";
     throw new HttpError(400, "VALIDATION_ERROR", `${field}${first?.message ?? "Invalid input"}`);
   }
-  return result.data;
+  return result.data as z.output<S>;
 }

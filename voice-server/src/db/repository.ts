@@ -581,6 +581,126 @@ export class PgMarketplaceRepository {
     }
   }
 
+  async signCourierAgreement(actor: AuthActor, courierId: string) {
+    try {
+      return await withTransaction(async (client) => {
+        const userId = await this.ensureUserId(client, actor);
+        const { rows } = await client.query(
+          `SELECT id, user_id, courier_agreement_accepted_at
+           FROM public.couriers
+           WHERE id = $1
+           FOR UPDATE`,
+          [courierId]
+        );
+        if (rows.length === 0) {
+          throw new HttpError(404, "COURIER_NOT_FOUND", "Kuryer profili topilmadi.");
+        }
+        const c = rows[0];
+        if (actor.role !== "admin" && c.user_id !== userId) {
+          throw new HttpError(
+            403,
+            "FORBIDDEN_COURIER_OWNERSHIP",
+            "Siz boshqa kuryer nomidan kelishuvni tasdiqlay olmaysiz."
+          );
+        }
+        const updated = await client.query(
+          `UPDATE public.couriers
+           SET courier_agreement_accepted_at = COALESCE(courier_agreement_accepted_at, NOW())
+           WHERE id = $1
+           RETURNING id, courier_agreement_accepted_at`,
+          [courierId]
+        );
+        await insertAudit(client, {
+          actorUserId: userId,
+          entityType: "courier",
+          entityId: courierId,
+          action: "COURIER_AGREEMENT_SIGNED",
+          payload: { agreementAcceptedAt: updated.rows[0].courier_agreement_accepted_at },
+        });
+        return {
+          id: courierId,
+          agreementAcceptedAt: (updated.rows[0].courier_agreement_accepted_at as Date).toISOString(),
+        };
+      });
+    } catch (err) {
+      mapPgError(err);
+    }
+  }
+
+  async updateRestaurantStatus(
+    adminActor: AuthActor,
+    restaurantId: string,
+    status: "verified" | "pending" | "suspended"
+  ) {
+    if (adminActor.role !== "admin") {
+      throw new HttpError(403, "ADMIN_REQUIRED", "Faqat admin restoran holatini o'zgartira oladi.");
+    }
+    const dbStatus = status === "suspended" ? "rejected" : status;
+    try {
+      return await withTransaction(async (client) => {
+        const adminUserId =
+          adminActor.userId && isUuid(adminActor.userId) ? adminActor.userId : null;
+        const { rows } = await client.query(
+          `UPDATE public.restaurants
+           SET verification_state = $2::public.verification_status
+           WHERE id = $1
+           RETURNING id, name, verification_state`,
+          [restaurantId, dbStatus]
+        );
+        if (rows.length === 0) {
+          throw new HttpError(404, "RESTAURANT_NOT_FOUND", "Restoran topilmadi.");
+        }
+        await insertAudit(client, {
+          actorUserId: adminUserId,
+          entityType: "restaurant",
+          entityId: restaurantId,
+          action: "RESTAURANT_STATUS_UPDATED",
+          payload: { status, dbStatus },
+        });
+        return { id: restaurantId, name: rows[0].name as string, verificationStatus: status };
+      });
+    } catch (err) {
+      mapPgError(err);
+    }
+  }
+
+  async updateRestaurantCommission(
+    adminActor: AuthActor,
+    restaurantId: string,
+    commissionRate: number
+  ) {
+    if (adminActor.role !== "admin") {
+      throw new HttpError(403, "ADMIN_REQUIRED", "Faqat admin komissiyani o'zgartira oladi.");
+    }
+    const safeRate = Math.max(0.05, Math.min(0.25, Number(commissionRate.toFixed(2))));
+    try {
+      return await withTransaction(async (client) => {
+        const adminUserId =
+          adminActor.userId && isUuid(adminActor.userId) ? adminActor.userId : null;
+        const { rows } = await client.query(
+          `UPDATE public.restaurants
+           SET commission_rate = $2
+           WHERE id = $1
+           RETURNING id, name, commission_rate`,
+          [restaurantId, safeRate]
+        );
+        if (rows.length === 0) {
+          throw new HttpError(404, "RESTAURANT_NOT_FOUND", "Restoran topilmadi.");
+        }
+        await insertAudit(client, {
+          actorUserId: adminUserId,
+          entityType: "restaurant",
+          entityId: restaurantId,
+          action: "RESTAURANT_COMMISSION_UPDATED",
+          payload: { commissionRate: safeRate },
+        });
+        return { id: restaurantId, name: rows[0].name as string, commissionRate: safeRate };
+      });
+    } catch (err) {
+      mapPgError(err);
+    }
+  }
+
   async acceptOrderAsCourier(actor: AuthActor, orderId: string) {
     try {
       return await withTransaction(async (client) => {
@@ -1050,8 +1170,9 @@ export class PgMarketplaceRepository {
             : await this.ensureUserId(client, actor);
 
         const ordRes = await client.query(
-          `SELECT o.*, r.owner_user_id AS restaurant_owner_id, c.user_id AS courier_user_id
+          `SELECT o.*, s.user_id AS student_user_id, r.owner_user_id AS restaurant_owner_id, c.user_id AS courier_user_id
            FROM public.orders o
+           JOIN public.students s ON s.id = o.student_id
            JOIN public.restaurants r ON r.id = o.restaurant_id
            LEFT JOIN public.couriers c ON c.id = o.courier_id
            WHERE o.id = $1
@@ -1067,6 +1188,13 @@ export class PgMarketplaceRepository {
         }
         if (actor.role === "courier" && ord.courier_user_id !== userId) {
           throw new HttpError(403, "FORBIDDEN_COURIER_OWNERSHIP", "Bu buyurtma sizga biriktirilmagan.");
+        }
+        if (
+          actor.role === "student" &&
+          ord.student_user_id !== userId &&
+          ord.courier_user_id !== userId
+        ) {
+          throw new HttpError(403, "FORBIDDEN_ORDER_ACCESS", "Boshqa foydalanuvchi buyurtmasi.");
         }
 
         assertValidOrderTransition(ord.status as string, "picked_up");
@@ -1116,7 +1244,10 @@ export class PgMarketplaceRepository {
           throw new HttpError(404, "ORDER_NOT_FOUND", "Buyurtma topilmadi.");
         }
         const ord = ordRes.rows[0];
-        if (actor.role === "courier" && ord.courier_user_id !== userId) {
+        if (
+          (actor.role === "courier" || actor.role === "student") &&
+          ord.courier_user_id !== userId
+        ) {
           throw new HttpError(403, "FORBIDDEN_COURIER_OWNERSHIP", "Bu buyurtma sizga biriktirilmagan.");
         }
         if (ord.status !== "picked_up") {
@@ -1343,24 +1474,37 @@ export class PgMarketplaceRepository {
     });
 
     let orders: ReturnType<typeof this.formatOrderRow>[] = [];
+    const orderItemLateral = `
+      LEFT JOIN LATERAL (
+        SELECT oi.food_batch_id, oi.quantity, fb.title AS batch_title
+        FROM public.order_items oi
+        JOIN public.food_batches fb ON fb.id = oi.food_batch_id
+        WHERE oi.order_id = o.id
+        LIMIT 1
+      ) oi ON true
+    `;
     if (isAdmin) {
       const r = await pool.query(
-        `SELECT o.*, r.name AS restaurant_name, u.full_name AS student_name, s.dorm_room
+        `SELECT o.*, r.name AS restaurant_name, u.full_name AS student_name, s.dorm_room,
+                oi.food_batch_id, oi.quantity, oi.batch_title
          FROM public.orders o
          JOIN public.restaurants r ON r.id = o.restaurant_id
          JOIN public.students s ON s.id = o.student_id
          JOIN public.users u ON u.id = s.user_id
+         ${orderItemLateral}
          ORDER BY o.created_at DESC
          LIMIT 200`
       );
       orders = r.rows.map((row) => this.formatOrderRow(row, "****"));
     } else if (isRestaurant && actor.userId) {
       const r = await pool.query(
-        `SELECT o.*, r.name AS restaurant_name, u.full_name AS student_name, s.dorm_room
+        `SELECT o.*, r.name AS restaurant_name, u.full_name AS student_name, s.dorm_room,
+                oi.food_batch_id, oi.quantity, oi.batch_title
          FROM public.orders o
          JOIN public.restaurants r ON r.id = o.restaurant_id
          JOIN public.students s ON s.id = o.student_id
          JOIN public.users u ON u.id = s.user_id
+         ${orderItemLateral}
          WHERE r.owner_user_id = $1
          ORDER BY o.created_at DESC
          LIMIT 200`,
@@ -1368,21 +1512,27 @@ export class PgMarketplaceRepository {
       );
       orders = r.rows.map((row) => this.formatOrderRow(row, ""));
     } else if ((isStudent || isCourier) && actor.userId) {
+      const hasCourierProfile =
+        isCourier ||
+        (await pool.query(`SELECT 1 FROM public.couriers WHERE user_id = $1 LIMIT 1`, [actor.userId]))
+          .rows.length > 0;
       const r = await pool.query(
         `SELECT o.*, r.name AS restaurant_name, u.full_name AS student_name, s.dorm_room,
-                s.user_id AS student_user_id, c.user_id AS courier_user_id
+                s.user_id AS student_user_id, c.user_id AS courier_user_id,
+                oi.food_batch_id, oi.quantity, oi.batch_title
          FROM public.orders o
          JOIN public.restaurants r ON r.id = o.restaurant_id
          JOIN public.students s ON s.id = o.student_id
          JOIN public.users u ON u.id = s.user_id
          LEFT JOIN public.couriers c ON c.id = o.courier_id
+         ${orderItemLateral}
          WHERE s.user_id = $1
             OR c.user_id = $1
-            OR (o.fulfillment_mode = 'student_delivery'
+            OR ($2::boolean AND o.fulfillment_mode = 'student_delivery'
                 AND o.status IN ('batched_for_courier', 'courier_assigned', 'picked_up'))
          ORDER BY o.created_at DESC
          LIMIT 200`,
-        [actor.userId]
+        [actor.userId, hasCourierProfile]
       );
       orders = r.rows.map((row) => {
         const isOwner = row.student_user_id === actor.userId;
@@ -1524,7 +1674,7 @@ export class PgMarketplaceRepository {
       restaurantName: (o.restaurant_name as string | undefined) ?? "Campus Partner",
       studentName: (o.student_name as string | undefined) ?? "Verified Student",
       studentDorm: (o.dorm_room as string | undefined) ?? "",
-      quantity: 1,
+      quantity: Number(o.quantity ?? 1),
       fulfillmentMode: o.fulfillment_mode as "self_pickup" | "student_delivery",
       bringOwnContainer: Boolean(o.bring_own_container),
       unitPriceUsd: Number(o.food_subtotal_usd ?? 0),
