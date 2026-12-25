@@ -22,7 +22,7 @@
 ## 2. Migration Execution Order (All Idempotent)
 1. `001_core_schema.sql` — 7 enums, 16 core tables, immutable `audit_logs` trigger.
 2. `002_rls_security.sql` — enables RLS on all 16 tables.
-3. `004_realtime_and_auth.sql` — enables Realtime on `food_batches` & `orders`.
+3. `004_realtime_and_auth.sql` — enables Realtime ONLY on `food_batches` (`orders` excluded to protect `delivery_pin`).
 4. `005_p0_security_hardening.sql` — fail-closed `users` trigger, `delivery_pin` column-level hiding, `get_my_order_pin` RPC, `dietary_tags` separation.
 5. `006_p1_production_architecture.sql` — `confirmed`/`expired` order enum values, `idempotency_key` unique index, normalized `student_id_code` uniqueness, strict order lifecycle trigger, courier/student/restaurant privileged-column triggers, minimal privileges on financial/audit tables.
 

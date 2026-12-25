@@ -10,9 +10,12 @@ VALUES
     ('11111111-1111-1111-1111-111111111102', 'malika@bakery.uz', '+998901001002', 'Malika Usmanova', 'restaurant', 1.00),
     ('11111111-1111-1111-1111-111111111103', 'bobur@dormcafe.uz', '+998901001003', 'Bobur Rahimov', 'restaurant', 1.00),
     ('22222222-2222-2222-2222-222222222201', 'aziz@student.edu', '+998902002001', 'Azizbek Tursunov', 'student', 1.20),
-    ('22222222-2222-2222-2222-222222222202', 'madina@student.edu', '+998902002002', 'Madina Aliyeva', 'courier', 1.15),
-    ('33333333-3333-3333-3333-333333333301', 'admin@studentfoodai.com', '+998903003001', 'Campus Admin', 'admin', 1.50)
+    ('22222222-2222-2222-2222-222222222202', 'madina@student.edu', '+998902002002', 'Madina Aliyeva', 'courier', 1.15)
 ON CONFLICT (email) DO NOTHING;
+
+-- SECURITY NOTE: No demo admin row is seeded here.
+-- Admin privileges MUST only be granted server-side to an existing verified
+-- Supabase Auth account (auth_user_id IS NOT NULL).
 
 INSERT INTO public.students (id, user_id, university_name, university_email, student_id_code, dorm_name, dorm_room, verification_state, zero_waste_points, total_saved_usd, meals_rescued)
 VALUES

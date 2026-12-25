@@ -1,9 +1,8 @@
 -- ============================================================================
 -- Migration 005: P0 Critical Security Hardening — Student Food AI
 -- Non-destructive, idempotent. Preserves all existing rows and tables.
+-- Wrapped by the Supabase migration runner transaction (no inner BEGIN/COMMIT).
 -- ============================================================================
-
-BEGIN;
 
 -- ----------------------------------------------------------------------------
 -- 1. USERS: Prevent self-privilege escalation (role, debt, suspension, trust)
@@ -74,16 +73,27 @@ ALTER TABLE public.food_batches
 ALTER TABLE public.food_batches
     ALTER COLUMN allergens SET DEFAULT '{}'::text[];
 
--- Move ONLY explicitly previously tagged 'halal' entries to dietary_tags
+-- Move ONLY explicitly previously tagged 'halal' entries (case/whitespace safe)
+-- to dietary_tags and strip only 'halal' from allergens without touching non-halal rows.
 UPDATE public.foods
-SET dietary_tags = ARRAY(SELECT DISTINCT unnest(dietary_tags || ARRAY['halal'])),
-    allergens    = array_remove(allergens, 'halal')
-WHERE 'halal' = ANY(allergens);
+SET dietary_tags = ARRAY(
+        SELECT DISTINCT t FROM unnest(dietary_tags || ARRAY['halal']) AS t ORDER BY t
+    ),
+    allergens = COALESCE(
+        ARRAY(SELECT a FROM unnest(allergens) AS a WHERE lower(btrim(a)) <> 'halal'),
+        '{}'::text[]
+    )
+WHERE EXISTS (SELECT 1 FROM unnest(allergens) AS a WHERE lower(btrim(a)) = 'halal');
 
 UPDATE public.food_batches
-SET dietary_tags = ARRAY(SELECT DISTINCT unnest(dietary_tags || ARRAY['halal'])),
-    allergens    = array_remove(allergens, 'halal')
-WHERE 'halal' = ANY(allergens);
+SET dietary_tags = ARRAY(
+        SELECT DISTINCT t FROM unnest(dietary_tags || ARRAY['halal']) AS t ORDER BY t
+    ),
+    allergens = COALESCE(
+        ARRAY(SELECT a FROM unnest(allergens) AS a WHERE lower(btrim(a)) <> 'halal'),
+        '{}'::text[]
+    )
+WHERE EXISTS (SELECT 1 FROM unnest(allergens) AS a WHERE lower(btrim(a)) = 'halal');
 
 -- ----------------------------------------------------------------------------
 -- 4. DELIVERY PIN CONFIDENTIALITY: Hide delivery_pin from anon & direct SELECT
@@ -131,5 +141,3 @@ $$;
 
 REVOKE ALL ON FUNCTION public.get_my_order_pin(UUID) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.get_my_order_pin(UUID) TO authenticated;
-
-COMMIT;

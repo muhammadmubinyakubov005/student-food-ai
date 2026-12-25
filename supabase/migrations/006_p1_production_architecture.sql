@@ -1,14 +1,21 @@
 -- ============================================================================
 -- Migration 006: P1 Production Database Architecture & Data Integrity
 -- Student Food AI — Non-destructive, idempotent, zero data loss.
--- Note: ENUM ADD VALUE runs outside the transaction block because PostgreSQL
--- requires new enum values to be committed before referencing them in triggers.
+-- Wrapped by the Supabase migration runner transaction (no inner BEGIN/COMMIT).
+-- Enum comparisons use ::text so ALTER TYPE ... ADD VALUE runs safely inside
+-- the same transaction block on PostgreSQL 12+ / 16 / 17.
 -- ============================================================================
 
 ALTER TYPE public.order_status ADD VALUE IF NOT EXISTS 'confirmed';
 ALTER TYPE public.order_status ADD VALUE IF NOT EXISTS 'expired';
 
-BEGIN;
+-- Prevent creating/promoting any admin user without a real Supabase auth_user_id.
+-- NOT VALID preserves compatibility with any legacy rows while enforcing all new writes.
+ALTER TABLE public.users
+    DROP CONSTRAINT IF EXISTS chk_users_admin_requires_auth_uid;
+ALTER TABLE public.users
+    ADD CONSTRAINT chk_users_admin_requires_auth_uid
+    CHECK (role <> 'admin' OR auth_user_id IS NOT NULL) NOT VALID;
 
 -- ----------------------------------------------------------------------------
 -- 1. ORDERS: Idempotency key, updated_at, and strict lifecycle enforcement
@@ -326,7 +333,7 @@ BEGIN
     WHERE o.id = p_order_id
       AND u.auth_user_id = auth.uid()
       AND u.is_active = TRUE
-      AND o.status IN ('reserved', 'confirmed', 'batched_for_courier', 'courier_assigned', 'picked_up')
+      AND o.status::text IN ('reserved', 'confirmed', 'batched_for_courier', 'courier_assigned', 'picked_up')
       AND (o.pin_locked_until IS NULL OR o.pin_locked_until <= NOW())
       AND o.created_at >= NOW() - INTERVAL '24 hours';
 
@@ -336,5 +343,3 @@ $$;
 
 REVOKE ALL ON FUNCTION public.get_my_order_pin(UUID) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.get_my_order_pin(UUID) TO authenticated;
-
-COMMIT;

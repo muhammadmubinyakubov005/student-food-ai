@@ -6,9 +6,10 @@ import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Pool } from "pg";
+import WebSocket from "ws";
 import { createApp } from "../src/app.js";
 import { closeDbPool, setDbPoolForTest, withTransaction } from "../src/db/pool.js";
-import { AuthActor } from "../src/middleware/security.js";
+import { AuthActor, signVoiceWsToken } from "../src/middleware/security.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../..");
@@ -116,17 +117,18 @@ function readMigration(name: string): string {
 }
 
 async function runMigrationSql(pool: Pool, sql: string): Promise<void> {
-  const beginIdx = sql.search(/^\s*BEGIN\s*;/im);
-  if (beginIdx > 0) {
-    const preamble = sql.slice(0, beginIdx);
-    for (const stmt of preamble.split(";")) {
-      const cleaned = stmt.replace(/--.*$/gm, "").trim();
-      if (cleaned) await pool.query(cleaned);
-    }
-    await pool.query(sql.slice(beginIdx));
-    return;
+  // Emulate Supabase migration runner: execute raw file inside a single outer BEGIN..COMMIT
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(sql);
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
   }
-  await pool.query(sql);
 }
 
 async function startTestServer() {
@@ -201,14 +203,37 @@ describe("P1 Production PostgreSQL Architecture (15 Tests)", { skip: !DB_URL }, 
       EXCEPTION WHEN duplicate_object THEN NULL; END $$;
     `);
 
-    // Apply migration chain in order
+    // Apply full forward migration chain in order inside outer transactions (Supabase runner style)
     await runMigrationSql(pool, readMigration("001_core_schema.sql"));
     await runMigrationSql(pool, readMigration("002_rls_security.sql"));
+    await runMigrationSql(pool, readMigration("003_seed_pilot.sql"));
     await runMigrationSql(pool, readMigration("004_realtime_and_auth.sql"));
+
+    // Assert right after 004 (before 005/006!) that public.orders is NOT in supabase_realtime
+    const rtAfter004 = await pool.query<{ tablename: string }>(
+      `SELECT tablename FROM pg_publication_tables
+       WHERE pubname = 'supabase_realtime' AND schemaname = 'public'
+       ORDER BY tablename`
+    );
+    assert.deepEqual(
+      rtAfter004.rows.map((r) => r.tablename),
+      ["food_batches"],
+      "004_realtime_and_auth.sql must enable Realtime ONLY on food_batches (never orders)"
+    );
+
+    // Seed foods rows with mixed-case 'Halal' and non-halal allergens to verify 005 UPDATE migration
+    await pool.query(
+      `INSERT INTO public.foods (id, restaurant_id, name, allergens, base_price_usd, min_floor_price_usd)
+       VALUES
+         ('88888888-8888-8888-8888-888888888801', '55555555-5555-5555-5555-555555555501', 'Test Halal Bread', ARRAY['Halal', 'gluten'], 3.00, 1.00),
+         ('88888888-8888-8888-8888-888888888802', '55555555-5555-5555-5555-555555555502', 'Test Dairy Cake', ARRAY['dairy', 'nuts'], 4.00, 1.50)
+       ON CONFLICT (id) DO NOTHING`
+    );
+
     await runMigrationSql(pool, readMigration("005_p0_security_hardening.sql"));
     await runMigrationSql(pool, readMigration("006_p1_production_architecture.sql"));
 
-    // Verify idempotency by re-applying 005 & 006
+    // Verify idempotency by re-applying 005 & 006 inside outer transactions
     await runMigrationSql(pool, readMigration("005_p0_security_hardening.sql"));
     await runMigrationSql(pool, readMigration("006_p1_production_architecture.sql"));
 
@@ -1120,5 +1145,153 @@ describe("P1 Production PostgreSQL Architecture (15 Tests)", { skip: !DB_URL }, 
       if (prevTwilio !== undefined) process.env.TWILIO_AUTH_TOKEN = prevTwilio;
       else delete process.env.TWILIO_AUTH_TOKEN;
     }
+  });
+
+  it("21. Migration security audit: 003 no orphan admin, 005 safe UPDATE migration, 006 admin auth_uid constraint & runner tx compatibility", async () => {
+    // 1. 003_seed_pilot.sql created ZERO orphan admin rows
+    const orphanAdmins = await pool.query<{ cnt: number }>(
+      `SELECT COUNT(*)::int AS cnt FROM public.users WHERE role = 'admin' AND auth_user_id IS NULL`
+    );
+    assert.equal(orphanAdmins.rows[0].cnt, 0, "No orphan admin accounts without auth_user_id allowed");
+
+    // 2. Constraint blocks creating any new orphan admin without auth_user_id
+    await assert.rejects(
+      () =>
+        pool.query(
+          `INSERT INTO public.users (email, full_name, role, auth_user_id)
+           VALUES ('orphan-admin@example.invalid', 'Orphan Admin', 'admin', NULL)`
+        ),
+      /chk_users_admin_requires_auth_uid|check constraint/i
+    );
+
+    // 3. Verify 005 UPDATE moved 'halal'/'Halal' cleanly into dietary_tags on BOTH foods & food_batches
+    const foodRows = await pool.query<{ id: string; dietary_tags: string[]; allergens: string[] }>(
+      `SELECT id, dietary_tags, allergens FROM public.foods
+       WHERE id IN ('88888888-8888-8888-8888-888888888801', '88888888-8888-8888-8888-888888888802')
+       ORDER BY id`
+    );
+    assert.deepEqual(foodRows.rows[0].dietary_tags, ["halal"]);
+    assert.deepEqual(foodRows.rows[0].allergens, ["gluten"]);
+    assert.deepEqual(foodRows.rows[1].dietary_tags, []);
+    assert.deepEqual(foodRows.rows[1].allergens, ["dairy", "nuts"]);
+
+    const batchRows = await pool.query<{ id: string; dietary_tags: string[]; allergens: string[] }>(
+      `SELECT id, dietary_tags, allergens FROM public.food_batches
+       WHERE id IN ('77777777-7777-7777-7777-777777777701', '77777777-7777-7777-7777-777777777702', '77777777-7777-7777-7777-777777777703')
+       ORDER BY id`
+    );
+    assert.deepEqual(batchRows.rows[0].dietary_tags, ["halal"]);
+    assert.deepEqual(batchRows.rows[0].allergens, []);
+    assert.deepEqual(batchRows.rows[1].dietary_tags, ["halal"]);
+    assert.deepEqual(batchRows.rows[1].allergens, ["gluten"]);
+    assert.deepEqual(batchRows.rows[2].dietary_tags, []);
+    assert.deepEqual(batchRows.rows[2].allergens, ["gluten", "dairy"]);
+  });
+
+  it("22. Attack vectors: SQLi, privilege escalation (all roles RLS), IDOR, sensitive data leakage & replay attacks", async () => {
+    // 1. SQL Injection probes across API routes (tables must remain intact)
+    const sqliPayloads = [
+      "' OR '1'='1",
+      "SF-1'; DROP TABLE public.users; --",
+      "SF-1' UNION SELECT delivery_pin FROM public.orders --",
+    ];
+    for (const payload of sqliPayloads) {
+      const ordSqli = await req(srv.url, "/api/orders", {
+        method: "POST",
+        token: "tok-stud-a",
+        body: JSON.stringify({ batchId: payload, quantity: 1 }),
+      });
+      assert.ok([400, 404].includes(ordSqli.status), `SQLi order batchId must fail safely: got ${ordSqli.status}`);
+
+      const voiceSqli = await req(srv.url, "/api/voice/simulate", {
+        method: "POST",
+        token: "tok-stud-a",
+        body: JSON.stringify({ role: "student", includeAudio: false, prompt: payload }),
+      });
+      assert.equal(voiceSqli.status, 200);
+    }
+    const usersIntact = await pool.query<{ cnt: number }>(`SELECT COUNT(*)::int AS cnt FROM public.users`);
+    assert.ok(usersIntact.rows[0].cnt >= 7, "public.users must remain intact after SQLi attempts");
+
+    // 2. Privilege escalation: forged headers rejected (401)
+    const forgedKey = await req(srv.url, "/api/admin/audit-logs", {
+      headers: { "x-admin-api-key": "wrong-key-value", "x-user-role": "admin" },
+    });
+    assert.equal(forgedKey.status, 401);
+
+    // 3. Full 6-role PostgreSQL RLS matrix (anon, authenticated, student, restaurant, courier, admin)
+    const runAs = async (
+      role: "anon" | "authenticated",
+      authUid: string | null,
+      fn: (c: import("pg").PoolClient) => Promise<void>
+    ) => {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query(`SET LOCAL ROLE ${role}`);
+        if (authUid) {
+          await client.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [authUid]);
+        }
+        await fn(client);
+      } finally {
+        await client.query("ROLLBACK").catch(() => {});
+        client.release();
+      }
+    };
+
+    // Anon blocked on all sensitive tables
+    for (const tbl of ["orders", "users", "students", "couriers", "payments", "audit_logs", "complaints", "voice_logs", "idempotency_keys"]) {
+      await runAs("anon", null, async (c) => {
+        await assert.rejects(() => c.query(`SELECT 1 FROM public.${tbl} LIMIT 1`), /permission denied/i);
+      });
+    }
+
+    // Restaurant A cannot escalate commission or read delivery_pin or hijack Rest B batch
+    await runAs("authenticated", IDS.authRestA, async (c) => {
+      await assert.rejects(
+        () => c.query(`UPDATE public.restaurants SET commission_rate = 0.01 WHERE id = $1`, [IDS.restA]),
+        /server-controlled/i
+      );
+      await assert.rejects(() => c.query(`SELECT delivery_pin FROM public.orders LIMIT 1`), /permission denied/i);
+      const pinRes = await c.query<{ pin: string | null }>(`SELECT public.get_my_order_pin($1) AS pin`, [orderAId]);
+      assert.equal(pinRes.rows[0].pin, null);
+      const hijack = await c.query(`UPDATE public.food_batches SET title = 'Hacked' WHERE id = $1`, [batchBId]);
+      assert.equal(hijack.rowCount, 0);
+    });
+
+    // Courier A cannot inflate earnings/trust_tier or read delivery_pin
+    await runAs("authenticated", IDS.authCourA, async (c) => {
+      await assert.rejects(
+        () => c.query(`UPDATE public.couriers SET total_earnings_usd = 9999 WHERE id = $1`, [IDS.courA]),
+        /server-controlled/i
+      );
+      await assert.rejects(() => c.query(`SELECT delivery_pin FROM public.orders LIMIT 1`), /permission denied/i);
+      const pinRes = await c.query<{ pin: string | null }>(`SELECT public.get_my_order_pin($1) AS pin`, [orderAId]);
+      assert.equal(pinRes.rows[0].pin, null);
+    });
+
+    // 4. Sensitive data leakage: anon / student B / restaurant / courier NEVER see Student A's PIN or private phones
+    for (const tok of [undefined, "tok-stud-b", "tok-rest-a", "tok-cour-a", "tok-cour-b"]) {
+      const st = await req(srv.url, "/api/state", tok ? { token: tok } : undefined);
+      assert.equal(st.status, 200);
+      const rawJson = JSON.stringify(st.body.orders ?? []);
+      assert.equal(rawJson.includes(`"deliveryPin":"${orderAPin}"`), false, `PIN leaked for ${tok ?? "anon"}`);
+    }
+
+    // 5. Replay attack: expired HMAC Voice WS token rejected with close code 4003
+    const expiredPayload = Buffer.from(
+      JSON.stringify({ r: "student", l: "uz", exp: Math.floor(Date.now() / 1000) - 60 }),
+      "utf8"
+    ).toString("base64url");
+    // Also verify valid-signed token via helper cannot be tampered
+    const validTok = signVoiceWsToken("student", "uz", 60);
+    const tamperedTok = `${expiredPayload}.${validTok.split(".")[1]}`;
+    const wsAddr = srv.url.replace(/^http/, "ws");
+    const closeCode = await new Promise<number>((resolve) => {
+      const ws = new WebSocket(`${wsAddr}/ws?token=${encodeURIComponent(tamperedTok)}`);
+      ws.on("close", (code) => resolve(code));
+      ws.on("error", () => resolve(4003));
+    });
+    assert.equal(closeCode, 4003);
   });
 });

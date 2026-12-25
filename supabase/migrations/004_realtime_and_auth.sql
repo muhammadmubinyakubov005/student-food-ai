@@ -1,14 +1,12 @@
 -- ============================================================================
 -- Migration 004: Supabase Realtime & Authenticated Onboarding Insert Policies
--- Enables live broadcast on food_batches & orders and owner-scoped INSERTs.
+-- Enables live broadcast ONLY on public.food_batches.
+-- SECURITY: public.orders is intentionally EXCLUDED from supabase_realtime so
+-- secret delivery_pin values can never leak via Realtime WAL broadcasts.
 -- ============================================================================
 
 DO $$ BEGIN
     ALTER PUBLICATION supabase_realtime ADD TABLE public.food_batches;
-EXCEPTION WHEN duplicate_object THEN NULL; END $$;
-
-DO $$ BEGIN
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.orders;
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 DROP POLICY IF EXISTS "users_self_insert" ON public.users;

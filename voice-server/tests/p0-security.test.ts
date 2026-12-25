@@ -158,6 +158,29 @@ describe("P0 Security Hardening Suite", () => {
 
     // Rollback must NOT re-grant broad SELECT on public.orders
     assert.doesNotMatch(rb, /^\s*GRANT\s+SELECT\s+ON\s+public\.orders/im);
+
+    // 004 must NOT add public.orders to supabase_realtime (PIN WAL leak prevention)
+    const mig004 = fs.readFileSync(
+      path.join(repoRoot, "supabase/migrations/004_realtime_and_auth.sql"),
+      "utf8"
+    );
+    assert.doesNotMatch(mig004, /supabase_realtime\s+ADD\s+TABLE\s+public\.orders/i);
+    assert.match(mig004, /supabase_realtime\s+ADD\s+TABLE\s+public\.food_batches/i);
+
+    // 003 must NOT seed any orphan demo admin account
+    const mig003 = fs.readFileSync(
+      path.join(repoRoot, "supabase/migrations/003_seed_pilot.sql"),
+      "utf8"
+    );
+    assert.doesNotMatch(mig003, /,\s*'admin'\s*,/i);
+
+    // 005 & 006 must NOT embed inner BEGIN;/COMMIT; (Supabase runner wraps migrations in a tx)
+    const mig006 = fs.readFileSync(
+      path.join(repoRoot, "supabase/migrations/006_p1_production_architecture.sql"),
+      "utf8"
+    );
+    assert.doesNotMatch(mig, /^\s*(BEGIN|COMMIT)\s*;/im);
+    assert.doesNotMatch(mig006, /^\s*(BEGIN|COMMIT)\s*;/im);
   });
 
   it("2. Unauthenticated GET /api/state exposes ONLY public catalog without PII, PIN, QR, or payments", async () => {
