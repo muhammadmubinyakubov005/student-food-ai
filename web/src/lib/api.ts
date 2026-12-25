@@ -404,13 +404,14 @@ export async function simulateVoiceTurn(
 
 export async function triggerOutboundCall(
   to: string,
-  role: VoiceRole
+  role: VoiceRole,
+  lang: "en" | "uz" = "en"
 ): Promise<OutboundCallResponse> {
   const res = await fetchJson<{ simulated?: boolean; callSid?: string }>(
     "/twilio/outbound",
     {
       method: "POST",
-      body: JSON.stringify({ to, role, mode: "gather" }),
+      body: JSON.stringify({ to, role, lang, mode: "gather" }),
     },
     12000
   );

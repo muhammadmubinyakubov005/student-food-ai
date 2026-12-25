@@ -353,7 +353,7 @@ export const I18N: Record<Lang, UiStrings> = {
     sendSmsPinBtn: "Test SMS PIN",
     callRoleHint: "Instant marketplace update on live call",
     trialHint:
-      "Note: Some carriers (e.g. +998) may return Busy on US Trial caller IDs — browser Voice AI & SMS work immediately.",
+      "When you pick up, Twilio Trial plays a mandatory 5-second English notice — press 1 on your keypad, and Student Food AI will speak with you live in your selected language!",
     quickPresetsLabel: "Quick Demo:",
     promptPlaceholder: "Speak or type what the caller says (press Enter to run)...",
     micBtn: "Mic",
@@ -663,7 +663,7 @@ export const I18N: Record<Lang, UiStrings> = {
     sendSmsPinBtn: "SMS PIN sinash",
     callRoleHint: "Qo'ng'iroq paytida bozor jonli yangilanadi",
     trialHint:
-      "Eslatma: Ba'zi operatorlar (masalan +998) AQSh Trial raqamlarini 'Busy' qilib rad etadi — brauzer Voice AI va SMS darhol ishlaydi.",
+      "Qo'ng'iroqni ko'targaningizda Twilio Trial 5 soniyalik inglizcha ogohlantirish aytadi — telefonda 1 tugmasini bosing, shundan keyin Student Food AI siz bilan o'zbek tilida jonli gaplashadi!",
     quickPresetsLabel: "Tez sinov:",
     promptPlaceholder: "Gapiring yoki buyruqni yozing (Enter — ishga tushirish)...",
     micBtn: "Mikrofon",

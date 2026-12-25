@@ -761,15 +761,19 @@ export default function StudentFoodAIApp() {
 
   const handleCallPhone = async (phone: string) => {
     setCallBusy(true);
-    const res = await triggerOutboundCall(phone, voiceRole);
+    const res = await triggerOutboundCall(phone, voiceRole, lang);
     setCallBusy(false);
     if (res.ok && !res.simulated) {
-      showToast(`Calling ${phone} from +1 737-250-8034! Pick up your phone!`);
+      showToast(
+        lang === "uz"
+          ? `${phone} ga qo'ng'iroq ketmoqda! Ko'targaningizda 5 soniyalik Twilio Trial xabaridan keyin telefonda 1 tugmasini bosing — AI o'zbek tilida gaplashadi!`
+          : `Calling ${phone} from +1 737-250-8034! After the 5s Twilio Trial message, press 1 on your keypad so Student Food AI starts speaking!`
+      );
       setTranscript((prev) => [
         ...prev,
         {
           speaker: "tool",
-          text: `Twilio outbound call initiated -> ${phone} (SID: ${res.callSid ?? "ok"})`,
+          text: `Twilio outbound call initiated -> ${phone} (lang=${lang}, SID: ${res.callSid ?? "ok"})`,
         },
       ]);
     } else if (res.ok && res.simulated) {
