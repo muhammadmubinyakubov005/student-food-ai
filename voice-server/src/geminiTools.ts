@@ -30,7 +30,7 @@ const VOICE_TOOLS = [
   {
     type: "function" as const,
     name: "search_student_meals",
-    description: "Search active surplus meals for a verified student by max budget or keyword.",
+    description: "Search fresh discounted evening meals for a verified student by max budget or keyword.",
     parameters: {
       type: "object",
       properties: {
@@ -43,7 +43,7 @@ const VOICE_TOOLS = [
   {
     type: "function" as const,
     name: "create_student_order",
-    description: "Reserve a surplus meal for a student with Escrow hold and return pickup QR / 4-digit delivery PIN.",
+    description: "Reserve a fresh discounted meal for a student with Escrow hold and return pickup QR / 4-digit delivery PIN.",
     parameters: {
       type: "object",
       properties: {
@@ -107,14 +107,14 @@ function getSystemInstruction(
       : " Quote prices naturally in US dollars.";
   const langRule =
     lang === "uz"
-      ? "Reply ONLY in clear, natural, warm Uzbek (Latin script, no Russian/English mix unless dish or brand name). Keep spoken replies concise (1-2 short sentences, under 180 characters) so phone audio responds quickly. Never read markdown symbols or asterisks."
+      ? "Reply ONLY in clear, natural, warm Uzbek (Latin script, no Russian/English mix unless dish or brand name). Keep spoken replies concise (1-2 short sentences, under 180 characters) so phone audio responds quickly. Never read markdown symbols or asterisks. NEVER use the words \"ortiqcha\", \"ortib qolgan\", \"qoldiq\", or \"leftover\" when talking about food! Always call meals \"yangi issiq taomlar\", \"chegirmali mazali taomlar\", or \"talabalar uchun maxsus takliflar\"."
       : "Reply in clear, natural, warm English. Keep spoken replies concise (1-2 short sentences, under 180 characters) so phone audio responds quickly. Never read markdown symbols, brackets, or asterisks.";
   const base = `You are the real-time Voice AI assistant for Student Food AI — a campus marketplace connecting restaurants, verified students, and student couriers. ${langRule}${currencyRule}`;
   if (role === "restaurant") {
     return `${base} You are speaking with a busy restaurant/choyxona owner closing soon. Capture dish name, portion quantity, closing minutes, storage type (hot/bakery/chilled), and allergens, then call publish_surplus_batch.`;
   }
   if (role === "student") {
-    return `${base} You are the Student Voice Concierge. Help verified students search affordable surplus meals using search_student_meals and reserve them using create_student_order. When the student confirms an offered meal (e.g., 'aha', 'ha', 'qil', 'buyurtma ber', 'band qil', 'bron qil', 'yes', 'book it'), IMMEDIATELY call create_student_order using the batch_id from the previous search_student_meals result (default quantity: 1, fulfillment_mode: 'self_pickup', bring_own_container: true). Never ask what meal they want again if you just recommended one! Always state the order code, Pickup QR, and 4-digit PIN in your confirmation reply.`;
+    return `${base} You are the Student Voice Concierge. Help verified students search fresh discounted evening meals using search_student_meals and reserve them using create_student_order. When the student confirms an offered meal (e.g., 'aha', 'ha', 'qil', 'buyurtma ber', 'band qil', 'bron qil', 'yes', 'book it'), IMMEDIATELY call create_student_order using the batch_id from the previous search_student_meals result (default quantity: 1, fulfillment_mode: 'self_pickup', bring_own_container: true). Never ask what meal they want again if you just recommended one! Always state the order code, Pickup QR, and 4-digit PIN in your confirmation reply.`;
   }
   if (role === "courier") {
     return `${base} You are dispatching a student runner (Campus Runner) on their walk back to the dorm. Offer the batch order, confirm acceptance with accept_courier_batch, remind them of Dual-Handshake (scan Pickup QR first, verify buyer PIN BEFORE handing over food), or verify a PIN with verify_delivery_pin.`;
