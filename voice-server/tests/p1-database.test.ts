@@ -555,68 +555,90 @@ describe("P1 Production PostgreSQL Architecture (15 Tests)", { skip: !DB_URL }, 
     if (leaked) assert.equal(leaked.deliveryPin, "");
   });
 
-  it("9. Real PostgreSQL RLS enforcement (authenticated role isolation, role tampering blocked, delivery_pin hidden)", async () => {
-    const client = await pool.connect();
-    try {
-      await client.query("BEGIN");
-      await client.query("SET LOCAL ROLE authenticated");
-      await client.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [IDS.authStudA]);
+  it("9. Real PostgreSQL RLS enforcement (authenticated role isolation, role tampering blocked, delivery_pin hidden, direct order insert denied, student self-verify denied)", async () => {
+    const withAsRole = async (
+      role: "authenticated" | "anon",
+      authUid: string | null,
+      fn: (client: import("pg").PoolClient) => Promise<void>
+    ) => {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query(`SET LOCAL ROLE ${role}`);
+        if (authUid) {
+          await client.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [authUid]);
+        }
+        await fn(client);
+      } finally {
+        try {
+          await client.query("ROLLBACK");
+        } catch {
+          // ignore
+        }
+        client.release();
+      }
+    };
 
-      // Self-update role to admin must fail via trigger
+    // 1. Self-update role to admin must fail via trigger
+    await withAsRole("authenticated", IDS.authStudA, async (c) => {
       await assert.rejects(
-        () => client.query(`UPDATE public.users SET role = 'admin' WHERE auth_user_id = $1`, [IDS.authStudA]),
+        () => c.query(`UPDATE public.users SET role = 'admin' WHERE auth_user_id = $1`, [IDS.authStudA]),
         /privileged user columns/i
       );
+    });
 
-      // Direct SELECT of delivery_pin denied by column-level privilege
+    // 2. Direct SELECT of delivery_pin denied by column-level privilege
+    await withAsRole("authenticated", IDS.authStudA, async (c) => {
       await assert.rejects(
-        () => client.query(`SELECT delivery_pin FROM public.orders WHERE id = $1`, [orderAId]),
+        () => c.query(`SELECT delivery_pin FROM public.orders WHERE id = $1`, [orderAId]),
         /permission denied/i
       );
+    });
 
-      // Safe RPC returns own PIN while active
-      const rpcRes = await client.query<{ pin: string }>(`SELECT public.get_my_order_pin($1) AS pin`, [orderAId]);
+    // 3. Safe RPC returns own PIN while active
+    await withAsRole("authenticated", IDS.authStudA, async (c) => {
+      const rpcRes = await c.query<{ pin: string }>(`SELECT public.get_my_order_pin($1) AS pin`, [orderAId]);
       assert.equal(rpcRes.rows[0].pin, orderAPin);
+    });
 
-      // Direct INSERT into public.orders blocked by minimal privilege revocation
+    // 4. Safe RPC returns NULL for another student
+    await withAsRole("authenticated", IDS.authStudB, async (c) => {
+      const rpcOther = await c.query<{ pin: string | null }>(`SELECT public.get_my_order_pin($1) AS pin`, [orderAId]);
+      assert.equal(rpcOther.rows[0].pin, null);
+    });
+
+    // 5. Direct INSERT into public.orders blocked by minimal privilege revocation
+    await withAsRole("authenticated", IDS.authStudA, async (c) => {
       await assert.rejects(
         () =>
-          client.query(
+          c.query(
             `INSERT INTO public.orders (order_code, student_id, restaurant_id, food_subtotal_usd, total_paid_usd, pickup_qr_code, delivery_pin)
              VALUES ('SF-DIRECT-BYPASS', $1, $2, 1, 1, 'QR-BYP', '9999')`,
             [IDS.studA, IDS.restA]
           ),
         /permission denied/i
       );
+    });
 
-      // Self-verifying student record blocked by privileged-column trigger
+    // 6. Self-verifying student record blocked by privileged-column trigger
+    await withAsRole("authenticated", IDS.authStudA, async (c) => {
       await assert.rejects(
         () =>
-          client.query(
+          c.query(
             `UPDATE public.students SET verification_state = 'rejected' WHERE user_id = $1`,
             [IDS.userStudA]
           ),
         /student verification and metrics are server-controlled/i
       );
+    });
 
-      await client.query("ROLLBACK");
-    } finally {
-      client.release();
-    }
-
-    // Anon role denied on public.orders completely
-    const anonClient = await pool.connect();
-    try {
-      await anonClient.query("BEGIN");
-      await anonClient.query("SET LOCAL ROLE anon");
+    // 7. Anon role denied on public.orders completely
+    await withAsRole("anon", null, async (c) => {
       await assert.rejects(
-        () => anonClient.query(`SELECT id FROM public.orders LIMIT 1`),
+        () => c.query(`SELECT id FROM public.orders LIMIT 1`),
         /permission denied/i
       );
-      await anonClient.query("ROLLBACK");
-    } finally {
-      anonClient.release();
-    }
+    });
   });
 
   it("10. Server restart persistence (close server #1 + DB pool #1, boot fresh pool #2 + server #2 -> DB state intact)", async () => {
