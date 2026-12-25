@@ -282,7 +282,7 @@ export interface UiStrings {
 
 export const I18N: Record<Lang, UiStrings> = {
   en: {
-    badge: "Twilio Voice AI Hackathon · 3-Sided Campus Economy",
+    badge: "Student Food AI · Smart Campus Surplus Economy",
     subtitle:
       "Fresh evening surplus food for verified students · 20-sec Voice AI listing · Student Runner batch delivery",
     tabs: {
@@ -300,7 +300,7 @@ export const I18N: Record<Lang, UiStrings> = {
       "3rd-degree price discrimination protects restaurant daytime prices while unlocking 50–70% evening discounts.",
     ecoBonus: "Bring Own Container (-5% Eco Bonus on Self-Pickup)",
     selfPickup: "Self-Pickup",
-    studentDelivery: "Student Delivery (+$0.45)",
+    studentDelivery: "Student Delivery",
     searchPlaceholder: "Search plov, samsa, bakery, halal...",
     filters: {
       all: "All",
@@ -592,7 +592,7 @@ export const I18N: Record<Lang, UiStrings> = {
     viewPledge: "Courier Digital Agreement",
   },
   uz: {
-    badge: "Twilio Voice AI Hackathon · 3 Tomonlama Talaba Ekotizimi",
+    badge: "Student Food AI · Talabalar uchun aqlli oziq-ovqat ekotizimi",
     subtitle:
       "Tasdiqlangan talabalar uchun kechki arzon taomlar · 20 soniyalik Voice AI e'lon · Talaba kuryer yetkazish",
     tabs: {
@@ -610,7 +610,7 @@ export const I18N: Record<Lang, UiStrings> = {
       "3-darajali narx diskriminatsiyasi restoran kunduzgi narxini himoya qiladi va talabalarga 50–70% chegirma beradi.",
     ecoBonus: "O'z idishingiz bilan keling (-5% Eco Bonus, Self-Pickup)",
     selfPickup: "O'zim olib ketaman",
-    studentDelivery: "Talaba kuryer (+$0.45)",
+    studentDelivery: "Talaba kuryer",
     searchPlaceholder: "Palov, somsa, pishiriq, halol qidirish...",
     filters: {
       all: "Barchasi",

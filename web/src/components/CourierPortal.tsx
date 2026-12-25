@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { CheckCircle2, FileSignature, Lock, MapPin, PackageCheck, QrCode } from "lucide-react";
+import { CurrencyCode, formatMoney } from "@/lib/currency";
 import { I18N, Lang } from "@/lib/i18n";
 import { CourierProfile, OrderItem } from "@/lib/types";
 import { isAccountUnlocked } from "@/lib/pricing";
@@ -9,6 +10,8 @@ import { CampusLiveMap } from "./CampusLiveMap";
 
 interface CourierPortalProps {
   lang: Lang;
+  currency: CurrencyCode;
+  uzsRate: number;
   courier: CourierProfile;
   couriers: CourierProfile[];
   orders: OrderItem[];
@@ -26,6 +29,8 @@ type CourierView = "deliveries" | "map";
 
 export function CourierPortal({
   lang,
+  currency,
+  uzsRate,
   courier,
   couriers,
   orders,
@@ -60,7 +65,8 @@ export function CourierPortal({
             </h2>
             <p className="text-xs text-slate-400">
               {courier.studentIdCode} · {t.tierLabel} {courier.trustTier} ({t.maxBatchLabel}{" "}
-              {courier.maxBatchSize}) · {t.earnedLabel} ${courier.totalEarningsUsd.toFixed(2)}
+              {courier.maxBatchSize}) · {t.earnedLabel}{" "}
+              {formatMoney(courier.totalEarningsUsd, currency, uzsRate)}
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
               {unlocked ? (
@@ -72,11 +78,11 @@ export function CourierPortal({
                 <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2.5 py-0.5 text-rose-300">
                   <Lock className="h-3.5 w-3.5" /> {t.lockedUntilPrefix}{" "}
                   {courier.suspendedUntil ? courier.suspendedUntil.slice(0, 10) : "now"} ·{" "}
-                  {t.debtLabel} ${courier.unpaidDebtUsd.toFixed(2)}
+                  {t.debtLabel} {formatMoney(courier.unpaidDebtUsd, currency, uzsRate)}
                 </span>
               )}
               <span className="text-slate-400">
-                {t.rollingReserveLabel} ${courier.rollingReserveUsd.toFixed(2)}
+                {t.rollingReserveLabel} {formatMoney(courier.rollingReserveUsd, currency, uzsRate)}
               </span>
             </div>
           </div>
@@ -197,7 +203,9 @@ export function CourierPortal({
                     </p>
                   </div>
                   <div className="text-right text-xs">
-                    <div className="font-bold text-white">${order.totalPaidUsd.toFixed(2)}</div>
+                    <div className="font-bold text-white">
+                      {formatMoney(order.totalPaidUsd, currency, uzsRate)}
+                    </div>
                     <div className="text-amber-300">
                       {t.escrowLabel}: {order.escrowStatus}
                     </div>

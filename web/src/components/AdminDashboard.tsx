@@ -15,6 +15,7 @@ import {
   Store,
   Wallet,
 } from "lucide-react";
+import { CurrencyCode, formatMoney } from "@/lib/currency";
 import { I18N, Lang } from "@/lib/i18n";
 import {
   AuditLogItem,
@@ -31,6 +32,8 @@ type AdminSection = "overview" | "approvals" | "payments" | "logs";
 
 interface AdminDashboardProps {
   lang: Lang;
+  currency: CurrencyCode;
+  uzsRate: number;
   impact: ImpactMetrics;
   restaurants: Restaurant[];
   studentApplications: StudentApplication[];
@@ -56,6 +59,8 @@ interface AdminDashboardProps {
 
 export function AdminDashboard({
   lang,
+  currency,
+  uzsRate,
   impact,
   restaurants,
   studentApplications,
@@ -100,19 +105,19 @@ export function AdminDashboard({
     },
     {
       label: t.adminKpis.studentSavings,
-      value: `$${impact.totalStudentSavingsUsd.toFixed(2)}`,
+      value: formatMoney(impact.totalStudentSavingsUsd, currency, uzsRate),
       icon: Wallet,
       color: "text-amber-300",
     },
     {
       label: t.adminKpis.merchantRecovered,
-      value: `$${impact.totalRestaurantRecoveredUsd.toFixed(2)}`,
+      value: formatMoney(impact.totalRestaurantRecoveredUsd, currency, uzsRate),
       icon: Store,
       color: "text-emerald-300",
     },
     {
       label: t.adminKpis.courierIncome,
-      value: `$${impact.totalCourierEarningsUsd.toFixed(2)}`,
+      value: formatMoney(impact.totalCourierEarningsUsd, currency, uzsRate),
       icon: Bike,
       color: "text-sky-300",
     },
@@ -471,14 +476,18 @@ export function AdminDashboard({
                             {p.providerTxId}
                           </div>
                         </td>
-                        <td className="py-2.5 pr-3 font-semibold">${p.grossAmountUsd.toFixed(2)}</td>
+                        <td className="py-2.5 pr-3 font-semibold">
+                          {formatMoney(p.grossAmountUsd, currency, uzsRate)}
+                        </td>
                         <td className="py-2.5 pr-3 text-emerald-300">
-                          ${p.restaurantShareUsd.toFixed(2)}
+                          {formatMoney(p.restaurantShareUsd, currency, uzsRate)}
                         </td>
                         <td className="py-2.5 pr-3 text-amber-300">
-                          ${p.platformCommissionUsd.toFixed(2)}
+                          {formatMoney(p.platformCommissionUsd, currency, uzsRate)}
                         </td>
-                        <td className="py-2.5 pr-3">${p.courierShareUsd.toFixed(2)}</td>
+                        <td className="py-2.5 pr-3">
+                          {formatMoney(p.courierShareUsd, currency, uzsRate)}
+                        </td>
                         <td className="py-2.5 pr-3">
                           <span
                             className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
@@ -529,7 +538,7 @@ export function AdminDashboard({
                     </span>{" "}
                     · {t.adminPayments.totalPendingLabel}{" "}
                     <strong className="text-emerald-400">
-                      ${weeklyPayouts.totalPendingNetUsd.toFixed(2)}
+                      {formatMoney(weeklyPayouts.totalPendingNetUsd, currency, uzsRate)}
                     </strong>
                   </p>
                 </div>
@@ -569,10 +578,11 @@ export function AdminDashboard({
                       </div>
                       <div className="text-right">
                         <div className="text-sm font-bold text-emerald-400">
-                          ${row.netPayoutUsd.toFixed(2)}
+                          {formatMoney(row.netPayoutUsd, currency, uzsRate)}
                         </div>
                         <div className="text-[10px] text-slate-500">
-                          {t.adminPayments.allTimeLabel} ${row.totalRecoveredAllTimeUsd.toFixed(2)}
+                          {t.adminPayments.allTimeLabel}{" "}
+                          {formatMoney(row.totalRecoveredAllTimeUsd, currency, uzsRate)}
                         </div>
                       </div>
                     </div>
@@ -593,7 +603,7 @@ export function AdminDashboard({
                       >
                         {h.scheduledFor.slice(0, 10)} ·{" "}
                         <strong className="text-emerald-400">
-                          ${h.totalNetPayoutUsd.toFixed(2)}
+                          {formatMoney(h.totalNetPayoutUsd, currency, uzsRate)}
                         </strong>{" "}
                         ({h.restaurantCount} rest.) · {h.status}
                       </span>

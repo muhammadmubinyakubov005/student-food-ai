@@ -12,6 +12,7 @@ import {
   ShoppingBag,
   UtensilsCrossed,
 } from "lucide-react";
+import { CurrencyCode, formatMoney } from "@/lib/currency";
 import { I18N, Lang } from "@/lib/i18n";
 import { CourierProfile, FoodBatch, OrderItem } from "@/lib/types";
 import { CampusLiveMap } from "./CampusLiveMap";
@@ -33,6 +34,8 @@ interface StudentMarketplaceProps {
   couriers: CourierProfile[];
   orders: OrderItem[];
   lang: Lang;
+  currency: CurrencyCode;
+  uzsRate: number;
   ownContainer: boolean;
   courierOnline: boolean;
   smsBusyOrderId: string | null;
@@ -46,6 +49,8 @@ export function StudentMarketplace({
   couriers,
   orders,
   lang,
+  currency,
+  uzsRate,
   ownContainer,
   courierOnline,
   smsBusyOrderId,
@@ -184,7 +189,11 @@ export function StudentMarketplace({
                       : "bg-slate-800 text-slate-300 hover:bg-slate-700"
                   }`}
                 >
-                  {t.filters[key]}
+                  {key === "under2" && currency === "UZS"
+                    ? lang === "uz"
+                      ? "26 000 so'mgacha"
+                      : "Under 26 000 so'm"
+                    : t.filters[key]}
                 </button>
               ))}
             </div>
@@ -239,10 +248,10 @@ export function StudentMarketplace({
                       </div>
                       <div className="text-right">
                         <div className="text-2xl font-bold text-emerald-400">
-                          ${batch.currentPrice.toFixed(2)}
+                          {formatMoney(batch.currentPrice, currency, uzsRate)}
                         </div>
                         <div className="text-xs text-slate-500 line-through">
-                          ${batch.originalPrice.toFixed(2)}
+                          {formatMoney(batch.originalPrice, currency, uzsRate)}
                         </div>
                       </div>
                     </div>
@@ -278,7 +287,7 @@ export function StudentMarketplace({
                   <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-4">
                     <span className="text-xs font-medium text-slate-300">
                       {batch.remainingQty} / {batch.initialQty} {t.leftPortionsLabel} ·{" "}
-                      {t.floorLabel} ${batch.minPrice.toFixed(2)}
+                      {t.floorLabel} {formatMoney(batch.minPrice, currency, uzsRate)}
                     </span>
                     <div className="flex gap-2">
                       <button
@@ -290,7 +299,12 @@ export function StudentMarketplace({
                         }}
                         className="rounded-xl bg-emerald-500 px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-40"
                       >
-                        {t.selfPickup} {ownContainer ? "(-5%)" : "($0 fee)"}
+                        {t.selfPickup}{" "}
+                        {ownContainer
+                          ? "(-5%)"
+                          : currency === "UZS"
+                          ? "(0 so'm)"
+                          : "($0 fee)"}
                       </button>
                       <button
                         type="button"
@@ -301,7 +315,7 @@ export function StudentMarketplace({
                         }}
                         className="rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 disabled:opacity-40"
                       >
-                        {t.studentDelivery}
+                        {t.studentDelivery} (+{formatMoney(0.45, currency, uzsRate)})
                       </button>
                     </div>
                   </div>
@@ -345,7 +359,7 @@ export function StudentMarketplace({
                     </div>
                     <div className="text-right">
                       <div className="text-sm font-bold text-white">
-                        ${order.totalPaidUsd.toFixed(2)}
+                        {formatMoney(order.totalPaidUsd, currency, uzsRate)}
                       </div>
                       <div className="text-[11px] text-amber-300">
                         {t.escrowLabel}: {order.escrowStatus}

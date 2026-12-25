@@ -41,6 +41,7 @@ import {
   verifyRemoteDeliveryPin,
   verifyRemoteStudentApplication,
 } from "@/lib/api";
+import { CurrencyCode, DEFAULT_UZS_RATE, formatMoney } from "@/lib/currency";
 import { Lang } from "@/lib/i18n";
 import {
   INITIAL_BATCHES,
@@ -108,6 +109,9 @@ function base64ToBlob(base64: string, mimeType: string): Blob {
 export default function StudentFoodAIApp() {
   const [activeTab, setActiveTab] = useState<RoleTab>("student");
   const [lang, setLang] = useState<Lang>("en");
+  const [currency, setCurrency] = useState<CurrencyCode>("USD");
+  const [uzsRate, setUzsRate] = useState<number>(DEFAULT_UZS_RATE);
+  const [detectedCountry, setDetectedCountry] = useState<string>("");
   const [dbConnected, setDbConnected] = useState<boolean>(false);
   const [wsConnected, setWsConnected] = useState<boolean>(false);
 
@@ -181,6 +185,72 @@ export default function StudentFoodAIApp() {
       if (toastTimerRef.current) {
         clearTimeout(toastTimerRef.current);
       }
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const manualCurrency =
+      typeof window !== "undefined" ? window.localStorage.getItem("sf_currency_manual") : null;
+    const manualLang =
+      typeof window !== "undefined" ? window.localStorage.getItem("sf_lang_manual") : null;
+
+    if (manualCurrency === "UZS" || manualCurrency === "USD") {
+      setCurrency(manualCurrency);
+    }
+    if (manualLang === "uz" || manualLang === "en") {
+      setLang(manualLang);
+      setVoiceInput(DEFAULT_PROMPTS[manualLang].restaurant);
+    }
+
+    let tzIsUz = false;
+    try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+      tzIsUz = /tashkent|samarkand/i.test(tz);
+    } catch {
+      tzIsUz = false;
+    }
+
+    if (!manualCurrency && tzIsUz) {
+      setCurrency("UZS");
+    }
+    if (!manualLang && tzIsUz) {
+      setLang("uz");
+      setVoiceInput(DEFAULT_PROMPTS.uz.restaurant);
+    }
+
+    void fetch("/api/geo", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: {
+            country?: string;
+            currency?: CurrencyCode;
+            defaultLang?: Lang;
+            uzsRate?: number;
+          } | null
+        ) => {
+          if (!active || !data) return;
+          if (data.country) setDetectedCountry(data.country);
+          if (typeof data.uzsRate === "number" && data.uzsRate > 1000) {
+            setUzsRate(data.uzsRate);
+          }
+          if (!manualCurrency && data.country && data.country !== "UNKNOWN") {
+            setCurrency(data.country === "UZ" ? "UZS" : "USD");
+          }
+          if (!manualLang && data.country && data.country !== "UNKNOWN") {
+            const nextLang: Lang = data.defaultLang === "uz" ? "uz" : "en";
+            setLang(nextLang);
+            setVoiceInput(DEFAULT_PROMPTS[nextLang].restaurant);
+          }
+        }
+      )
+      .catch(() => {
+        // Ignore network errors and keep timezone/manual fallback
+      });
+
+    return () => {
+      active = false;
     };
   }, []);
 
@@ -981,8 +1051,8 @@ export default function StudentFoodAIApp() {
       const cheapest = [...pricedBatches].sort((a, b) => a.currentPrice - b.currentPrice)[0];
       const reply = cheapest
         ? lang === "uz"
-          ? `Eng yaxshi variant ${cheapest.title}, narxi ${cheapest.currentPrice.toFixed(2)} dollar.`
-          : `Best option is ${cheapest.title} at $${cheapest.currentPrice.toFixed(2)} (${cheapest.discountPercent}% off, ${cheapest.walkMinutes} min walk).`
+          ? `Eng yaxshi variant ${cheapest.title}, narxi ${formatMoney(cheapest.currentPrice, currency, uzsRate)}.`
+          : `Best option is ${cheapest.title} at ${formatMoney(cheapest.currentPrice, currency, uzsRate)} (${cheapest.discountPercent}% off, ${cheapest.walkMinutes} min walk).`
         : lang === "uz"
         ? "Hozircha taomlar mavjud emas."
         : "No meals currently available.";
@@ -1069,14 +1139,28 @@ export default function StudentFoodAIApp() {
       <Navbar
         activeTab={activeTab}
         lang={lang}
+        currency={currency}
+        detectedCountry={detectedCountry}
         dbConnected={dbConnected}
         verifiedStudentName={verifiedStudent?.fullName ?? null}
         authUser={authUser}
         rbacLocked={rbacLocked}
         onSelectTab={setActiveTab}
+        onToggleCurrency={() =>
+          setCurrency((prev) => {
+            const next: CurrencyCode = prev === "UZS" ? "USD" : "UZS";
+            if (typeof window !== "undefined") {
+              window.localStorage.setItem("sf_currency_manual", next);
+            }
+            return next;
+          })
+        }
         onToggleLang={() =>
           setLang((l) => {
             const next: Lang = l === "en" ? "uz" : "en";
+            if (typeof window !== "undefined") {
+              window.localStorage.setItem("sf_lang_manual", next);
+            }
             setVoiceInput(DEFAULT_PROMPTS[next][voiceRole]);
             return next;
           })
@@ -1134,6 +1218,8 @@ export default function StudentFoodAIApp() {
           couriers={couriers}
           orders={orders}
           lang={lang}
+          currency={currency}
+          uzsRate={uzsRate}
           ownContainer={ownContainer}
           courierOnline={courier.isOnline}
           smsBusyOrderId={smsBusyOrderId}
@@ -1146,6 +1232,8 @@ export default function StudentFoodAIApp() {
       {activeTab === "restaurant" && (
         <RestaurantPortal
           lang={lang}
+          currency={currency}
+          uzsRate={uzsRate}
           restaurants={restaurants}
           busy={publishBusy}
           onPublishManual={(payload) => void addBatch({ ...payload, sourceChannel: "merchant_web" })}
@@ -1155,6 +1243,8 @@ export default function StudentFoodAIApp() {
       {activeTab === "courier" && (
         <CourierPortal
           lang={lang}
+          currency={currency}
+          uzsRate={uzsRate}
           courier={courier}
           couriers={couriers}
           orders={orders}
@@ -1172,6 +1262,8 @@ export default function StudentFoodAIApp() {
       {activeTab === "admin" && (
         <AdminDashboard
           lang={lang}
+          currency={currency}
+          uzsRate={uzsRate}
           impact={impact}
           restaurants={restaurants}
           studentApplications={studentApplications}

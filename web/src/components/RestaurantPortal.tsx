@@ -2,11 +2,19 @@
 
 import { FormEvent, useEffect, useState } from "react";
 import { PlusCircle } from "lucide-react";
+import {
+  CurrencyCode,
+  displayInputToUsd,
+  formatMoney,
+  usdToDisplayInput,
+} from "@/lib/currency";
 import { I18N, Lang } from "@/lib/i18n";
 import { Restaurant, StorageType } from "@/lib/types";
 
 interface RestaurantPortalProps {
   lang: Lang;
+  currency: CurrencyCode;
+  uzsRate: number;
   restaurants: Restaurant[];
   busy?: boolean;
   onPublishManual: (payload: {
@@ -23,6 +31,8 @@ interface RestaurantPortalProps {
 
 export function RestaurantPortal({
   lang,
+  currency,
+  uzsRate,
   restaurants,
   busy = false,
   onPublishManual,
@@ -31,9 +41,15 @@ export function RestaurantPortal({
   const [restaurantId, setRestaurantId] = useState(restaurants[0]?.id ?? "rest-1");
   const [title, setTitle] = useState("Evening Chicken Shashlik Combo");
   const [quantity, setQuantity] = useState(8);
-  const [originalPrice, setOriginalPrice] = useState(4.8);
+  const [priceInput, setPriceInput] = useState<number>(() =>
+    usdToDisplayInput(4.8, currency, uzsRate)
+  );
   const [minutesLeft, setMinutesLeft] = useState(75);
   const [storageType, setStorageType] = useState<StorageType>("hot");
+
+  useEffect(() => {
+    setPriceInput(usdToDisplayInput(4.8, currency, uzsRate));
+  }, [currency, uzsRate]);
 
   useEffect(() => {
     if (restaurants.length > 0 && !restaurants.some((r) => r.id === restaurantId)) {
@@ -45,7 +61,8 @@ export function RestaurantPortal({
     e.preventDefault();
     if (!title.trim()) return;
     const safeQty = Number.isFinite(quantity) ? Math.max(1, Math.min(50, quantity)) : 8;
-    const safePrice = Number.isFinite(originalPrice) ? Math.max(1.5, originalPrice) : 4.0;
+    const convertedUsd = displayInputToUsd(priceInput, currency, uzsRate);
+    const safePrice = Number.isFinite(convertedUsd) ? Math.max(1.5, convertedUsd) : 4.0;
     const safeMins = Number.isFinite(minutesLeft) ? Math.max(20, Math.min(240, minutesLeft)) : 75;
     onPublishManual({
       restaurantId,
@@ -102,11 +119,19 @@ export function RestaurantPortal({
           />
           <input
             type="number"
-            step="0.1"
-            min={1.5}
-            value={originalPrice}
-            onChange={(e) => setOriginalPrice(Number(e.target.value) || 1.5)}
-            placeholder={t.basePricePlaceholder}
+            step={currency === "UZS" ? "1000" : "0.1"}
+            min={currency === "UZS" ? 15000 : 1.5}
+            value={priceInput}
+            onChange={(e) =>
+              setPriceInput(Number(e.target.value) || (currency === "UZS" ? 15000 : 1.5))
+            }
+            placeholder={
+              currency === "UZS"
+                ? lang === "uz"
+                  ? "Asl narx (so'm)"
+                  : "Base price (UZS)"
+                : t.basePricePlaceholder
+            }
             className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
           />
           <select
@@ -164,7 +189,7 @@ export function RestaurantPortal({
               <div className="flex justify-between">
                 <span className="text-slate-400">{t.sunkCostRecovered}</span>
                 <span className="font-semibold text-emerald-400">
-                  ${rest.totalRecoveredUsd.toFixed(2)}
+                  {formatMoney(rest.totalRecoveredUsd, currency, uzsRate)}
                 </span>
               </div>
               <div className="flex justify-between">

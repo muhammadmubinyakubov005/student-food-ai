@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Banknote,
   Bike,
   Database,
   Globe,
@@ -12,18 +13,22 @@ import {
   UserCircle2,
   Users,
 } from "lucide-react";
+import { CurrencyCode } from "@/lib/currency";
 import { I18N, Lang } from "@/lib/i18n";
 import { AuthUserProfile, RoleTab } from "@/lib/types";
 
 interface NavbarProps {
   activeTab: RoleTab;
   lang: Lang;
+  currency: CurrencyCode;
+  detectedCountry: string;
   dbConnected: boolean;
   verifiedStudentName: string | null;
   authUser: AuthUserProfile | null;
   rbacLocked: boolean;
   onSelectTab: (tab: RoleTab) => void;
   onToggleLang: () => void;
+  onToggleCurrency: () => void;
   onOpenVerify: () => void;
   onOpenAuth: () => void;
 }
@@ -31,12 +36,15 @@ interface NavbarProps {
 export function Navbar({
   activeTab,
   lang,
+  currency,
+  detectedCountry,
   dbConnected,
   verifiedStudentName,
   authUser,
   rbacLocked,
   onSelectTab,
   onToggleLang,
+  onToggleCurrency,
   onOpenVerify,
   onOpenAuth,
 }: NavbarProps) {
@@ -91,6 +99,24 @@ export function Navbar({
                   rbacLocked ? t.roleLockedPill : t.demoModePill
                 }`
               : t.signInBtn}
+          </button>
+          <button
+            type="button"
+            onClick={onToggleCurrency}
+            title={
+              lang === "uz"
+                ? "Avtomatik: O'zbekiston → so'm, chet el → USD. O'zgartirish uchun bosing."
+                : "Auto: UZ → so'm, Abroad → USD. Click to switch."
+            }
+            className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 font-semibold text-amber-200 hover:bg-amber-500/20"
+          >
+            <Banknote className="h-3.5 w-3.5" />
+            {currency === "UZS" ? "UZS · so'm" : "USD · $"}
+            {detectedCountry && detectedCountry !== "UNKNOWN" && (
+              <span className="rounded bg-amber-500/20 px-1 text-[10px] text-amber-100">
+                {detectedCountry}
+              </span>
+            )}
           </button>
           <button
             type="button"
