@@ -20,6 +20,7 @@ const twilioEnforceSignature =
   (process.env.TWILIO_ENFORCE_SIGNATURE ?? "").trim().toLowerCase() === "true";
 const supabaseUrl = (process.env.SUPABASE_URL ?? "").trim();
 const supabaseServiceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY ?? "").trim();
+const databaseUrl = (process.env.DATABASE_URL ?? "").trim();
 const supabasePublishableKey = (
   process.env.SUPABASE_PUBLISHABLE_KEY ??
   process.env.SUPABASE_ANON_KEY ??
@@ -67,6 +68,10 @@ export const config = {
     serviceRoleKey: supabaseServiceRoleKey,
     publishableKey: supabasePublishableKey,
     isConfigured: Boolean(supabaseUrl && supabaseServiceRoleKey),
+  },
+  db: {
+    databaseUrl,
+    isConfigured: Boolean(databaseUrl),
   },
   payments: {
     paymeTestKey: (process.env.PAYME_TEST_KEY ?? "payme_demo_key").trim(),
