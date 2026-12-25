@@ -1,5 +1,22 @@
 import { calculateDynamicPrice, calculateBatchCourierEconomics, isAccountUnlocked } from "./pricing.js";
-import { syncAuditToSupabase, syncVoiceLogToSupabase } from "./supabaseSync.js";
+import {
+  syncAuditToSupabase,
+  syncBatchToSupabase,
+  syncOrderAndPaymentToSupabase,
+  syncPayoutToSupabase,
+  syncRefundToSupabase,
+  syncVoiceLogToSupabase,
+} from "./supabaseSync.js";
+
+export class HttpError extends Error {
+  statusCode: number;
+  code: string;
+  constructor(statusCode: number, code: string, message: string) {
+    super(message);
+    this.statusCode = statusCode;
+    this.code = code;
+  }
+}
 
 export type StorageType = "hot" | "chilled" | "bakery" | "ambient";
 export type FulfillmentMode = "self_pickup" | "student_delivery";
@@ -51,6 +68,7 @@ export interface PaymentRecord {
   platformCommissionUsd: number;
   courierShareUsd: number;
   refundedAmountUsd: number;
+  payoutBatchId: string | null;
   status: "held" | "released" | "refunded";
   createdAt: string;
   updatedAt: string;
@@ -301,6 +319,7 @@ function buildSeedState() {
       platformCommissionUsd: 0.19,
       courierShareUsd: 0.45,
       refundedAmountUsd: 0,
+      payoutBatchId: null,
       status: "held",
       createdAt: mins(-12),
       updatedAt: mins(-12),
@@ -636,7 +655,7 @@ class LiveCampusStore {
     const rows = this.restaurants.map((rest) => {
       const restPayments = this.payments.filter((p) => {
         const order = this.orders.find((o) => o.id === p.orderId);
-        return order?.restaurantId === rest.id && p.status !== "refunded";
+        return order?.restaurantId === rest.id && p.status !== "refunded" && !p.payoutBatchId;
       });
       const pendingNetUsd = Math.round(
         restPayments.reduce((sum, p) => sum + p.restaurantShareUsd, 0) * 100
@@ -756,6 +775,7 @@ class LiveCampusStore {
       createdAt: new Date().toISOString(),
     };
     this.batches.unshift(batch);
+    void syncBatchToSupabase(batch);
     this.addAudit("BATCH_PUBLISHED", "food_batch", batch.id, `${batch.sourceChannel} added ${batch.initialQty}x ${batch.title}`);
     return this.getEnrichedBatches().find((b) => b.id === batch.id)!;
   }
@@ -858,7 +878,7 @@ class LiveCampusStore {
     const platformCommissionUsd = Math.round(foodNet * commRate * 100) / 100;
     const restaurantShareUsd = Math.round((foodNet - platformCommissionUsd) * 100) / 100;
     const nowIso = new Date().toISOString();
-    this.payments.unshift({
+    const paymentRecord: PaymentRecord = {
       id: `pay-${Date.now()}`,
       orderId: order.id,
       orderCode: order.orderCode,
@@ -869,9 +889,18 @@ class LiveCampusStore {
       platformCommissionUsd,
       courierShareUsd: deliveryFeeUsd,
       refundedAmountUsd: 0,
+      payoutBatchId: null,
       status: "held",
       createdAt: nowIso,
       updatedAt: nowIso,
+    };
+    this.payments.unshift(paymentRecord);
+    void syncOrderAndPaymentToSupabase({
+      orderCode: order.orderCode,
+      restaurantId: order.restaurantId,
+      totalPaidUsd: order.totalPaidUsd,
+      provider: paymentRecord.provider,
+      providerTxId: paymentRecord.providerTxId,
     });
 
     this.addAudit("ORDER_CREATED", "order", order.id, `${order.orderCode} (${mode}) held $${order.totalPaidUsd.toFixed(2)} in Escrow.`);
@@ -1125,51 +1154,111 @@ class LiveCampusStore {
     return app;
   }
 
-  refundOrder(orderId: string, reason = "Admin refund issued") {
+  refundOrder(orderId: string, reason = "Admin refund issued", amountUsd?: number) {
     const order = this.orders.find((o) => o.id === orderId || o.orderCode === orderId);
-    if (!order) throw new Error("Order not found");
-    if (order.status === "refunded") {
-      throw new Error("Order is already refunded.");
+    if (!order) {
+      throw new HttpError(404, "ORDER_NOT_FOUND", "Order not found.");
     }
-    const wasDelivered = order.status === "delivered";
-    order.status = "refunded";
-    order.escrowStatus = "refunded";
 
-    if (!wasDelivered) {
-      const batch = this.batches.find((b) => b.id === order.batchId);
-      if (batch) {
-        batch.remainingQty = Math.min(batch.initialQty, batch.remainingQty + order.quantity);
-        if (batch.status === "sold_out" && batch.remainingQty > 0) {
-          batch.status = "active";
+    const payment = this.payments.find((p) => p.orderId === order.id || p.orderCode === order.orderCode);
+    const gross = payment ? payment.grossAmountUsd : order.totalPaidUsd;
+    const alreadyRefunded = payment ? payment.refundedAmountUsd : order.status === "refunded" ? gross : 0;
+    const remaining = Math.round((gross - alreadyRefunded) * 100) / 100;
+
+    if (remaining <= 0 || order.status === "refunded") {
+      throw new HttpError(409, "ALREADY_REFUNDED", "Order is already fully refunded.");
+    }
+
+    let refundAmount = remaining;
+    if (amountUsd !== undefined) {
+      if (!Number.isFinite(amountUsd) || amountUsd <= 0) {
+        throw new HttpError(400, "INVALID_REFUND_AMOUNT", "Refund amount must be greater than $0.00.");
+      }
+      const rounded = Math.round(amountUsd * 100) / 100;
+      if (rounded > remaining) {
+        throw new HttpError(
+          400,
+          "REFUND_EXCEEDS_BALANCE",
+          `Refund amount $${rounded.toFixed(2)} exceeds remaining refundable balance $${remaining.toFixed(2)}.`
+        );
+      }
+      refundAmount = rounded;
+    }
+
+    const newTotalRefunded = Math.round((alreadyRefunded + refundAmount) * 100) / 100;
+    const isFullRefund = newTotalRefunded >= gross - 0.001;
+
+    if (isFullRefund) {
+      const wasDelivered = order.status === "delivered";
+      order.status = "refunded";
+      order.escrowStatus = "refunded";
+      if (!wasDelivered) {
+        const batch = this.batches.find((b) => b.id === order.batchId);
+        if (batch) {
+          batch.remainingQty = Math.min(batch.initialQty, batch.remainingQty + order.quantity);
+          if (batch.status === "sold_out" && batch.remainingQty > 0) {
+            batch.status = "active";
+          }
         }
       }
     }
 
-    const payment = this.payments.find((p) => p.orderId === order.id || p.orderCode === order.orderCode);
     if (payment) {
-      payment.status = "refunded";
-      payment.refundedAmountUsd = payment.grossAmountUsd;
+      payment.refundedAmountUsd = newTotalRefunded;
+      if (isFullRefund) {
+        payment.status = "refunded";
+      }
       payment.updatedAt = new Date().toISOString();
     }
 
+    void syncRefundToSupabase({
+      orderCode: order.orderCode,
+      amountUsd: refundAmount,
+      reason,
+    });
+
     this.addAudit(
-      "ORDER_REFUNDED",
+      isFullRefund ? "ORDER_REFUNDED" : "ORDER_PARTIAL_REFUND",
       "order",
       order.id,
-      `${order.orderCode} refunded $${order.totalPaidUsd.toFixed(2)} (${reason}).`
+      `${order.orderCode} refunded $${refundAmount.toFixed(2)} (total refunded $${newTotalRefunded.toFixed(2)} / $${gross.toFixed(2)}; ${reason}).`
     );
     return order;
   }
 
   processGatewayWebhook(
     provider: "payme" | "click",
-    payload: { orderCode: string; action: "confirm" | "cancel"; txId?: string }
+    payload: { orderCode: string; action: "confirm" | "cancel"; txId?: string; amountUsd?: number }
   ) {
+    if (payload.amountUsd !== undefined && (!Number.isFinite(payload.amountUsd) || payload.amountUsd <= 0)) {
+      throw new HttpError(400, "INVALID_AMOUNT", "Gateway amount must be positive.");
+    }
+
+    const txId =
+      payload.txId ?? `${provider.toUpperCase()}-${Date.now().toString().slice(-6)}`;
+
+    // Deduplicate repeated webhook deliveries cleanly
+    const existingByTx = this.payments.find(
+      (p) =>
+        p.provider === provider &&
+        p.providerTxId === txId &&
+        ((payload.action === "confirm" && p.status !== "refunded") ||
+          (payload.action === "cancel" && p.status === "refunded"))
+    );
+    if (existingByTx) {
+      return {
+        ok: true,
+        idempotentReplay: true,
+        provider,
+        orderCode: existingByTx.orderCode,
+        txId,
+        payment: existingByTx,
+      };
+    }
+
     const order = this.orders.find(
       (o) => o.orderCode === payload.orderCode || o.id === payload.orderCode
     );
-    const txId =
-      payload.txId ?? `${provider.toUpperCase()}-${Date.now().toString().slice(-6)}`;
     let payment = this.payments.find(
       (p) => p.orderCode === payload.orderCode || (order && p.orderId === order.id)
     );
@@ -1191,6 +1280,7 @@ class LiveCampusStore {
         platformCommissionUsd: comm,
         courierShareUsd: order.deliveryFeeUsd,
         refundedAmountUsd: 0,
+        payoutBatchId: null,
         status: "held",
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -1209,7 +1299,7 @@ class LiveCampusStore {
           order.status = "refunded";
           order.escrowStatus = "refunded";
         }
-      } else {
+      } else if (payment.status !== "released") {
         payment.status = "held";
       }
     }
@@ -1221,25 +1311,47 @@ class LiveCampusStore {
       `Gateway ${provider} ${payload.action} for ${payload.orderCode} (tx=${txId}).`
     );
 
-    return { ok: true, provider, orderCode: payload.orderCode, txId, payment };
+    return { ok: true, idempotentReplay: false, provider, orderCode: payload.orderCode, txId, payment };
   }
 
   executeSundayPayout() {
+    const unsettled = this.payments.filter((p) => p.status !== "refunded" && !p.payoutBatchId);
+    const totalNet = Math.round(
+      unsettled.reduce((sum, p) => sum + p.restaurantShareUsd, 0) * 100
+    ) / 100;
+
+    if (unsettled.length === 0 || totalNet <= 0) {
+      throw new HttpError(
+        409,
+        "NO_UNSETTLED_PAYOUT",
+        "No unsettled restaurant balance pending for Sunday payout."
+      );
+    }
+
     const summary = this.getWeeklyPayouts();
+    const batchId = `payout-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+
+    // Atomically lock payments to this batch so concurrent/repeat calls cannot double-pay
+    for (const p of unsettled) {
+      p.payoutBatchId = batchId;
+      p.updatedAt = new Date().toISOString();
+    }
+
     const batch: PayoutBatchRecord = {
-      id: `payout-${Date.now()}`,
+      id: batchId,
       scheduledFor: summary.nextSundayIso,
-      totalNetPayoutUsd: summary.totalPendingNetUsd,
+      totalNetPayoutUsd: totalNet,
       restaurantCount: summary.rows.filter((r) => r.netPayoutUsd > 0).length,
       status: "executed",
       executedAt: new Date().toISOString(),
     };
     this.payoutHistory.unshift(batch);
+    void syncPayoutToSupabase(batch);
     this.addAudit(
       "SUNDAY_PAYOUT_EXECUTED",
       "payout",
       batch.id,
-      `Executed weekly payout batch: $${batch.totalNetPayoutUsd.toFixed(2)} across ${batch.restaurantCount} active restaurants (demo settlement).`
+      `Executed weekly payout batch: $${batch.totalNetPayoutUsd.toFixed(2)} across ${batch.restaurantCount} active restaurants (${unsettled.length} payments settled).`
     );
     return batch;
   }

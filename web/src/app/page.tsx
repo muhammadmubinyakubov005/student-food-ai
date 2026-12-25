@@ -28,6 +28,7 @@ import {
   resolveRemoteDispute,
   runRemoteSundayPayout,
   sendTwilioSms,
+  setApiRoleContext,
   signRemoteCourierAgreement,
   simulateRemoteCourierBreach,
   simulateVoiceTurn,
@@ -167,6 +168,7 @@ export default function StudentFoodAIApp() {
   }, []);
 
   useEffect(() => {
+    setApiRoleContext(rbacLocked && authUser ? authUser.role : null);
     if (rbacLocked && authUser && authUser.role !== "admin" && activeTab !== authUser.role) {
       setActiveTab(authUser.role);
     }

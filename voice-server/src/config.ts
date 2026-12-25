@@ -14,6 +14,13 @@ const twilioEnforceSignature =
   (process.env.TWILIO_ENFORCE_SIGNATURE ?? "").trim().toLowerCase() === "true";
 const supabaseUrl = (process.env.SUPABASE_URL ?? "").trim();
 const supabaseServiceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY ?? "").trim();
+const supabasePublishableKey = (
+  process.env.SUPABASE_PUBLISHABLE_KEY ??
+  process.env.SUPABASE_ANON_KEY ??
+  ""
+).trim();
+const strictRbac = (process.env.STRICT_RBAC ?? "").trim().toLowerCase() === "true";
+const adminApiKey = (process.env.ADMIN_API_KEY ?? "").trim();
 
 export const config = {
   port,
@@ -21,6 +28,10 @@ export const config = {
   wsUrl: publicUrl.replace(/^http/, "ws"),
   geminiApiKey,
   geminiModel,
+  security: {
+    strictRbac,
+    adminApiKey,
+  },
   twilio: {
     accountSid: twilioAccountSid,
     authToken: twilioAuthToken,
@@ -31,10 +42,14 @@ export const config = {
   supabase: {
     url: supabaseUrl,
     serviceRoleKey: supabaseServiceRoleKey,
+    publishableKey: supabasePublishableKey,
     isConfigured: Boolean(supabaseUrl && supabaseServiceRoleKey),
   },
   payments: {
     paymeTestKey: (process.env.PAYME_TEST_KEY ?? "payme_demo_key").trim(),
+    paymeEnforceAuth: (process.env.PAYME_ENFORCE_AUTH ?? "").trim().toLowerCase() === "true",
     clickTestSecret: (process.env.CLICK_TEST_SECRET ?? "click_demo_secret").trim(),
+    clickEnforceSignature:
+      (process.env.CLICK_ENFORCE_SIGNATURE ?? "").trim().toLowerCase() === "true",
   },
 } as const;

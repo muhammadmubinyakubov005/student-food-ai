@@ -14,9 +14,21 @@ import {
   WeeklyPayoutSummary,
 } from "./types";
 
+import { getSupabaseBrowser } from "./supabase";
+
 const VOICE_SERVER_URL = (
   process.env.NEXT_PUBLIC_VOICE_SERVER_URL ?? "http://localhost:8080"
 ).replace(/\/$/, "");
+
+let activeRoleHeader: string | null = null;
+
+export function setApiRoleContext(role: string | null): void {
+  activeRoleHeader = role ? role.trim().toLowerCase() : null;
+}
+
+function makeIdempotencyKey(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 export interface RawRemoteBatch {
   id: string;
@@ -211,11 +223,24 @@ async function fetchJson<T>(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
+    const authHeaders: Record<string, string> = {};
+    if (activeRoleHeader) {
+      authHeaders["x-user-role"] = activeRoleHeader;
+    }
+    const sb = getSupabaseBrowser();
+    if (sb) {
+      const { data } = await sb.auth.getSession();
+      const token = data.session?.access_token;
+      if (token) {
+        authHeaders.Authorization = `Bearer ${token}`;
+      }
+    }
     const resp = await fetch(`${VOICE_SERVER_URL}${path}`, {
       ...options,
       signal: controller.signal,
       headers: {
         "Content-Type": "application/json",
+        ...authHeaders,
         ...(options?.headers ?? {}),
       },
     });
@@ -437,6 +462,7 @@ export async function refundRemoteOrder(
 ): Promise<ApiResult<RawRemoteOrder & { state?: RemoteSnapshot }>> {
   return fetchJson(`/api/payments/${encodeURIComponent(orderId)}/refund`, {
     method: "POST",
+    headers: { "Idempotency-Key": makeIdempotencyKey(`refund-${orderId}`) },
     body: JSON.stringify({ reason }),
   });
 }
@@ -444,7 +470,10 @@ export async function refundRemoteOrder(
 export async function runRemoteSundayPayout(): Promise<
   ApiResult<{ payout: unknown; state?: RemoteSnapshot }>
 > {
-  return fetchJson("/api/payments/payouts/run-sunday", { method: "POST" });
+  return fetchJson("/api/payments/payouts/run-sunday", {
+    method: "POST",
+    headers: { "Idempotency-Key": makeIdempotencyKey("payout") },
+  });
 }
 
 export async function testPaymeWebhook(

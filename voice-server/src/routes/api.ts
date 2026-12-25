@@ -2,6 +2,8 @@ import { Router } from "express";
 import { config } from "../config.js";
 import { store } from "../store.js";
 import { runVoiceTurn, VoiceRole } from "../geminiTools.js";
+import { requireAdminAuth } from "../middleware/security.js";
+import { getSupabasePersistenceStatus } from "../supabaseSync.js";
 
 export function createApiRouter(broadcastState: () => void): Router {
   const router = Router();
@@ -13,15 +15,24 @@ export function createApiRouter(broadcastState: () => void): Router {
       model: config.geminiModel,
       twilioConfigured: config.twilio.isConfigured,
       supabaseConfigured: config.supabase.isConfigured,
+      persistenceMode: config.supabase.isConfigured ? "supabase_postgres" : "in_memory_demo",
       security: {
         rateLimitEnabled: true,
+        strictRbac: config.security.strictRbac,
         twilioSignatureEnforced: config.twilio.enforceSignature,
       },
       payments: {
         paymeWebhookReady: true,
+        paymeEnforceAuth: config.payments.paymeEnforceAuth,
         clickWebhookReady: true,
+        clickEnforceSignature: config.payments.clickEnforceSignature,
       },
     });
+  });
+
+  router.get("/api/admin/persistence-status", requireAdminAuth, async (_req, res) => {
+    const status = await getSupabasePersistenceStatus();
+    res.json(status);
   });
 
   router.get("/api/state", (_req, res) => {
@@ -139,7 +150,7 @@ export function createApiRouter(broadcastState: () => void): Router {
     }
   });
 
-  router.post("/api/disputes/:id/resolve", (req, res) => {
+  router.post("/api/disputes/:id/resolve", requireAdminAuth, (req, res) => {
     const decision = String(req.body?.decision ?? "");
     if (decision !== "dismiss" && decision !== "approve_appeal" && decision !== "uphold") {
       res.status(400).json({ error: "decision must be 'dismiss', 'approve_appeal', or 'uphold'" });
@@ -154,7 +165,7 @@ export function createApiRouter(broadcastState: () => void): Router {
     }
   });
 
-  router.post("/api/admin/restaurants/:id/status", (req, res) => {
+  router.post("/api/admin/restaurants/:id/status", requireAdminAuth, (req, res) => {
     const status = String(req.body?.status ?? "");
     if (status !== "verified" && status !== "pending" && status !== "suspended") {
       res.status(400).json({ error: "status must be 'verified', 'pending', or 'suspended'" });
@@ -169,7 +180,7 @@ export function createApiRouter(broadcastState: () => void): Router {
     }
   });
 
-  router.post("/api/admin/restaurants/:id/commission", (req, res) => {
+  router.post("/api/admin/restaurants/:id/commission", requireAdminAuth, (req, res) => {
     const rate = Number(req.body?.commissionRate);
     if (!Number.isFinite(rate)) {
       res.status(400).json({ error: "commissionRate must be a valid number between 0.05 and 0.25" });
@@ -184,7 +195,7 @@ export function createApiRouter(broadcastState: () => void): Router {
     }
   });
 
-  router.post("/api/admin/students/:id/verify", (req, res) => {
+  router.post("/api/admin/students/:id/verify", requireAdminAuth, (req, res) => {
     const status = String(req.body?.status ?? "");
     if (status !== "verified" && status !== "rejected") {
       res.status(400).json({ error: "status must be 'verified' or 'rejected'" });
