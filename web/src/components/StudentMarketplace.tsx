@@ -3,7 +3,8 @@
 import { useMemo, useState } from "react";
 import { Clock, Leaf, Lock, MessageSquare, QrCode, Search } from "lucide-react";
 import { I18N, Lang } from "@/lib/i18n";
-import { FoodBatch, OrderItem } from "@/lib/types";
+import { CourierProfile, FoodBatch, OrderItem } from "@/lib/types";
+import { CampusLiveMap } from "./CampusLiveMap";
 import { PriceDecaySparkline } from "./PriceDecaySparkline";
 
 export interface PricedFoodBatch extends FoodBatch {
@@ -18,6 +19,7 @@ type SortKey = "price" | "time" | "distance";
 
 interface StudentMarketplaceProps {
   batches: PricedFoodBatch[];
+  couriers: CourierProfile[];
   orders: OrderItem[];
   lang: Lang;
   ownContainer: boolean;
@@ -30,6 +32,7 @@ interface StudentMarketplaceProps {
 
 export function StudentMarketplace({
   batches,
+  couriers,
   orders,
   lang,
   ownContainer,
@@ -229,6 +232,9 @@ export function StudentMarketplace({
           ))}
         </div>
       )}
+
+      {/* Live Campus Route Map & Active Couriers */}
+      <CampusLiveMap lang={lang} couriers={couriers} orders={orders} />
 
       {/* Student Active Orders (QR & Secret Delivery PIN) */}
       <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">

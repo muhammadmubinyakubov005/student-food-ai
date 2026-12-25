@@ -45,6 +45,7 @@ import { Lang } from "@/lib/i18n";
 import {
   INITIAL_BATCHES,
   INITIAL_COURIER,
+  INITIAL_COURIERS,
   INITIAL_DISPUTES,
   INITIAL_IMPACT,
   INITIAL_ORDERS,
@@ -109,7 +110,8 @@ export default function StudentFoodAIApp() {
   const [orders, setOrders] = useState<OrderItem[]>(INITIAL_ORDERS);
   const [payments, setPayments] = useState<PaymentItem[]>([]);
   const [weeklyPayouts, setWeeklyPayouts] = useState<WeeklyPayoutSummary | null>(null);
-  const [courier, setCourier] = useState<CourierProfile>(INITIAL_COURIER);
+  const [couriers, setCouriers] = useState<CourierProfile[]>(INITIAL_COURIERS);
+  const courier = couriers[0] ?? INITIAL_COURIER;
   const [disputes, setDisputes] = useState<DisputeCase[]>(INITIAL_DISPUTES);
   const [voiceLogs, setVoiceLogs] = useState<VoiceLogItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
@@ -236,7 +238,7 @@ export default function StudentFoodAIApp() {
       setWeeklyPayouts(snapshot.weeklyPayouts);
     }
     if (snapshot.couriers && snapshot.couriers.length > 0) {
-      setCourier(mapRemoteCourier(snapshot.couriers[0]));
+      setCouriers(snapshot.couriers.map(mapRemoteCourier));
     }
     if (snapshot.disputes) {
       setDisputes(snapshot.disputes);
@@ -572,7 +574,9 @@ export default function StudentFoodAIApp() {
       showToast(remote.error);
       return;
     }
-    setCourier((c) => ({ ...c, isOnline: !c.isOnline }));
+    setCouriers((prev) =>
+      prev.map((c, idx) => (idx === 0 ? { ...c, isOnline: !c.isOnline } : c))
+    );
   };
 
   const handleAcceptPledge = async () => {
@@ -580,7 +584,11 @@ export default function StudentFoodAIApp() {
     if (remote.ok && remote.data?.state) {
       applyRemoteSnapshot(remote.data.state);
     } else {
-      setCourier((c) => ({ ...c, agreementAccepted: true, isOnline: true }));
+      setCouriers((prev) =>
+        prev.map((c, idx) =>
+          idx === 0 ? { ...c, agreementAccepted: true, isOnline: true } : c
+        )
+      );
     }
     showToast("Digital Courier Agreement signed! Runner mode enabled.");
   };
@@ -590,12 +598,18 @@ export default function StudentFoodAIApp() {
     if (remote.ok && remote.data?.state) {
       applyRemoteSnapshot(remote.data.state);
     } else {
-      setCourier((c) => ({
-        ...c,
-        suspendedUntil: new Date(Date.now() + 180 * 86400 * 1000).toISOString(),
-        unpaidDebtUsd: 4.5,
-        isOnline: false,
-      }));
+      setCouriers((prev) =>
+        prev.map((c, idx) =>
+          idx === 0
+            ? {
+                ...c,
+                suspendedUntil: new Date(Date.now() + 180 * 86400 * 1000).toISOString(),
+                unpaidDebtUsd: 4.5,
+                isOnline: false,
+              }
+            : c
+        )
+      );
     }
     showToast("Simulated breach: 6-month suspension + $4.50 debt applied.");
   };
@@ -605,7 +619,9 @@ export default function StudentFoodAIApp() {
     if (remote.ok && remote.data?.state) {
       applyRemoteSnapshot(remote.data.state);
     } else {
-      setCourier((c) => ({ ...c, unpaidDebtUsd: 0 }));
+      setCouriers((prev) =>
+        prev.map((c, idx) => (idx === 0 ? { ...c, unpaidDebtUsd: 0 } : c))
+      );
     }
     showToast("Debt settled ($0.00). Account stays locked until 6-month timer expires.");
   };
@@ -615,7 +631,13 @@ export default function StudentFoodAIApp() {
     if (remote.ok && remote.data?.state) {
       applyRemoteSnapshot(remote.data.state);
     } else {
-      setCourier((c) => ({ ...c, suspendedUntil: null, unpaidDebtUsd: 0, isOnline: true }));
+      setCouriers((prev) =>
+        prev.map((c, idx) =>
+          idx === 0
+            ? { ...c, suspendedUntil: null, unpaidDebtUsd: 0, isOnline: true }
+            : c
+        )
+      );
     }
     showToast("Demo account restored to active state.");
   };
@@ -716,7 +738,7 @@ export default function StudentFoodAIApp() {
     setRestaurants(INITIAL_RESTAURANTS);
     setBatches(INITIAL_BATCHES);
     setOrders(INITIAL_ORDERS);
-    setCourier(INITIAL_COURIER);
+    setCouriers(INITIAL_COURIERS);
     setDisputes(INITIAL_DISPUTES);
     setImpact(INITIAL_IMPACT);
     showToast("Local demo data reset!");
@@ -966,6 +988,7 @@ export default function StudentFoodAIApp() {
       {activeTab === "student" && (
         <StudentMarketplace
           batches={pricedBatches}
+          couriers={couriers}
           orders={orders}
           lang={lang}
           ownContainer={ownContainer}
@@ -990,6 +1013,7 @@ export default function StudentFoodAIApp() {
         <CourierPortal
           lang={lang}
           courier={courier}
+          couriers={couriers}
           orders={orders}
           onOpenPledge={() => setPledgeOpen(true)}
           onToggleOnline={() => void handleToggleOnline()}

@@ -5,10 +5,12 @@ import { CheckCircle2, FileSignature, Lock, QrCode } from "lucide-react";
 import { I18N, Lang } from "@/lib/i18n";
 import { CourierProfile, OrderItem } from "@/lib/types";
 import { isAccountUnlocked } from "@/lib/pricing";
+import { CampusLiveMap } from "./CampusLiveMap";
 
 interface CourierPortalProps {
   lang: Lang;
   courier: CourierProfile;
+  couriers: CourierProfile[];
   orders: OrderItem[];
   onToggleOnline: () => void;
   onOpenPledge: () => void;
@@ -23,6 +25,7 @@ interface CourierPortalProps {
 export function CourierPortal({
   lang,
   courier,
+  couriers,
   orders,
   onToggleOnline,
   onOpenPledge,
@@ -114,6 +117,8 @@ export function CourierPortal({
           {courier.isOnline ? t.onlineBtn : t.offlineBtn}
         </button>
       </div>
+
+      <CampusLiveMap lang={lang} couriers={couriers} orders={orders} />
 
       {orders.length === 0 ? (
         <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 text-center text-xs text-slate-400">

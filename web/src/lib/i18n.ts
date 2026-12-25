@@ -210,6 +210,28 @@ export interface UiStrings {
     allTimeLabel: string;
     noPayments: string;
   };
+  map: {
+    title: string;
+    subtitle: string;
+    onlineCouriers: string;
+    noCouriersOnline: string;
+    activeRoute: string;
+    etaPrefix: string;
+    minLabel: string;
+    steps: {
+      reserved: string;
+      assigned: string;
+      pickedUp: string;
+      delivered: string;
+    };
+    walkMode: string;
+    bikeMode: string;
+    deliveriesLabel: string;
+    online: string;
+    offline: string;
+    selectOrder: string;
+    selfPickupNote: string;
+  };
   verifyModal: {
     title: string;
     desc: string;
@@ -448,6 +470,29 @@ export const I18N: Record<Lang, UiStrings> = {
       ordersCountLabel: "orders",
       allTimeLabel: "All-time recovered:",
       noPayments: "No payment records yet.",
+    },
+    map: {
+      title: "Live Campus Route Map & Active Couriers",
+      subtitle:
+        "Track real-time Student Runners walking or biking from partner kitchens to dorms.",
+      onlineCouriers: "online",
+      noCouriersOnline: "No couriers online right now — Self-Pickup is available.",
+      activeRoute: "Active Route:",
+      etaPrefix: "ETA:",
+      minLabel: "min",
+      steps: {
+        reserved: "Reserved",
+        assigned: "Runner Assigned",
+        pickedUp: "Picked Up (QR)",
+        delivered: "Delivered (PIN)",
+      },
+      walkMode: "On foot",
+      bikeMode: "Bike",
+      deliveriesLabel: "deliveries",
+      online: "ONLINE",
+      offline: "OFFLINE",
+      selectOrder: "Track:",
+      selfPickupNote: "Self-Pickup route: walk directly from your dorm to the restaurant.",
     },
     verifyModal: {
       title: "Student Verification",
@@ -702,6 +747,29 @@ export const I18N: Record<Lang, UiStrings> = {
       ordersCountLabel: "ta buyurtma",
       allTimeLabel: "Jami qaytarilgan:",
       noPayments: "Hozircha to'lov yozuvlari yo'q.",
+    },
+    map: {
+      title: "Jonli Kampus Yo'l Xaritasi va Kuryerlar",
+      subtitle:
+        "Restorandan yotoqxonagacha piyoda yoki velosipedda kelayotgan talaba kuryerlarni jonli kuzating.",
+      onlineCouriers: "onlayn",
+      noCouriersOnline: "Hozircha onlayn kuryer yo'q — O'zingiz olib ketishingiz mumkin.",
+      activeRoute: "Faol marshrut:",
+      etaPrefix: "Yetish vaqti:",
+      minLabel: "daq",
+      steps: {
+        reserved: "Band qilindi",
+        assigned: "Kuryer biriktirildi",
+        pickedUp: "Olindi (QR)",
+        delivered: "Yetkazildi (PIN)",
+      },
+      walkMode: "Piyoda",
+      bikeMode: "Velosiped",
+      deliveriesLabel: "yetkazish",
+      online: "ONLAYN",
+      offline: "OFLAYN",
+      selectOrder: "Kuzatish:",
+      selfPickupNote: "O'zi olib ketish yo'li: yotoqxonadan to'g'ridan-to'g'ri restoranga boring.",
     },
     verifyModal: {
       title: "Talabalikni Tasdiqlash",

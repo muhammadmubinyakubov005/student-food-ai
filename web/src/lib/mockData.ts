@@ -133,23 +133,44 @@ export const INITIAL_BATCHES: FoodBatch[] = [
   },
 ];
 
-export const INITIAL_COURIER: CourierProfile = {
-  id: "cour-1",
-  name: "Madina Aliyeva",
-  studentIdCode: "TSUE-2027-0889",
-  dormName: "Dorm #1",
-  isOnline: true,
-  transportMode: "walk",
-  trustTier: 2,
-  maxBatchSize: 4,
-  completedDeliveries: 24,
-  ratingAvg: 4.95,
-  agreementAccepted: true,
-  rollingReserveUsd: 4.0,
-  totalEarningsUsd: 68.4,
-  suspendedUntil: null,
-  unpaidDebtUsd: 0,
-};
+export const INITIAL_COURIERS: CourierProfile[] = [
+  {
+    id: "cour-1",
+    name: "Madina Aliyeva",
+    studentIdCode: "TSUE-2027-0889",
+    dormName: "Dorm #1",
+    isOnline: true,
+    transportMode: "walk",
+    trustTier: 2,
+    maxBatchSize: 4,
+    completedDeliveries: 24,
+    ratingAvg: 4.95,
+    agreementAccepted: true,
+    rollingReserveUsd: 4.0,
+    totalEarningsUsd: 68.4,
+    suspendedUntil: null,
+    unpaidDebtUsd: 0,
+  },
+  {
+    id: "cour-2",
+    name: "Sardor Mirzaev",
+    studentIdCode: "TSUE-2027-1124",
+    dormName: "Dorm #3",
+    isOnline: false,
+    transportMode: "bike",
+    trustTier: 1,
+    maxBatchSize: 1,
+    completedDeliveries: 3,
+    ratingAvg: 4.8,
+    agreementAccepted: true,
+    rollingReserveUsd: 2.0,
+    totalEarningsUsd: 7.6,
+    suspendedUntil: null,
+    unpaidDebtUsd: 0,
+  },
+];
+
+export const INITIAL_COURIER: CourierProfile = INITIAL_COURIERS[0];
 
 export const INITIAL_ORDERS: OrderItem[] = [
   {
