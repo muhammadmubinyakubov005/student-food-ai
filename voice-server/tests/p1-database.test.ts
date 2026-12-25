@@ -621,17 +621,19 @@ describe("P1 Production PostgreSQL Architecture (15 Tests)", { skip: !DB_URL }, 
       );
     });
 
-    // 6. Self-verifying student record blocked by privileged-column trigger
+    // 6. Self-verifying student record blocked by RLS USING (verification_state = 'pending') -> 0 rows updated
     await withAsRole("authenticated", IDS.authStudA, async (c) => {
-      await assert.rejects(
-        () =>
-          c.query(
-            `UPDATE public.students SET verification_state = 'rejected' WHERE user_id = $1`,
-            [IDS.userStudA]
-          ),
-        /student verification and metrics are server-controlled/i
+      const upd = await c.query(
+        `UPDATE public.students SET verification_state = 'rejected' WHERE user_id = $1`,
+        [IDS.userStudA]
       );
+      assert.equal(upd.rowCount, 0, "Verified student row must NOT be modifiable by student via RLS");
     });
+    const stAfter = await pool.query<{ verification_state: string }>(
+      `SELECT verification_state FROM public.students WHERE user_id = $1`,
+      [IDS.userStudA]
+    );
+    assert.equal(stAfter.rows[0].verification_state, "verified");
 
     // 7. Anon role denied on public.orders completely
     await withAsRole("anon", null, async (c) => {
@@ -706,20 +708,26 @@ describe("P1 Production PostgreSQL Architecture (15 Tests)", { skip: !DB_URL }, 
     assert.equal(tamperApi.status, 403);
     assert.equal(tamperApi.body.code, "VERIFIED_STUDENT_ID_LOCKED");
 
-    // SQL trigger block under authenticated role
+    // SQL RLS + trigger block under authenticated role (0 rows affected, value unchanged)
     const c = await pool.connect();
     try {
       await c.query("BEGIN");
       await c.query("SET LOCAL ROLE authenticated");
       await c.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [IDS.authStudA]);
-      await assert.rejects(
-        () => c.query(`UPDATE public.students SET student_id_code = 'HACKED-SQL' WHERE id = $1`, [IDS.studA]),
-        /verified student identity fields|0 rows|permission/i
+      const sqlUpd = await c.query(
+        `UPDATE public.students SET student_id_code = 'HACKED-SQL' WHERE id = $1`,
+        [IDS.studA]
       );
+      assert.equal(sqlUpd.rowCount, 0, "Verified Student ID must NOT change under authenticated role");
     } finally {
       await c.query("ROLLBACK").catch(() => {});
       c.release();
     }
+    const idCheck = await pool.query<{ student_id_code: string }>(
+      `SELECT student_id_code FROM public.students WHERE id = $1`,
+      [IDS.studA]
+    );
+    assert.equal(idCheck.rows[0].student_id_code, "TSUE-P1-0001");
 
     // Admin update succeeds and logs audit event
     const adminEdit = await req(srv.url, `/api/admin/students/${IDS.studA}/student-id`, {

@@ -1,5 +1,5 @@
 import { Pool, PoolClient } from "pg";
-import { config, isProductionEnv } from "../config.js";
+import { isProductionEnv } from "../config.js";
 
 let activePool: Pool | null = null;
 
@@ -11,7 +11,7 @@ function shouldUseSsl(connectionString: string): boolean {
 
 export function getDbPool(): Pool | null {
   if (activePool) return activePool;
-  const connStr = (process.env.DATABASE_URL ?? config.db.databaseUrl ?? "").trim();
+  const connStr = (process.env.DATABASE_URL ?? "").trim();
   if (!connStr) return null;
   activePool = new Pool({
     connectionString: connStr,
@@ -28,7 +28,7 @@ export function setDbPoolForTest(pool: Pool | null): void {
 }
 
 export function isPgConfigured(): boolean {
-  return Boolean(activePool || (process.env.DATABASE_URL ?? config.db.databaseUrl ?? "").trim());
+  return Boolean(activePool || (process.env.DATABASE_URL ?? "").trim());
 }
 
 export function assertProductionDatabaseConfigured(): void {
