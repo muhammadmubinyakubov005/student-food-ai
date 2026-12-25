@@ -854,7 +854,21 @@ export class PgMarketplaceRepository {
         const idemKey = `webhook:${provider}:${cleanTxId}:${payload.action}`;
         const cached = await this.readIdem(client, idemKey);
         if (cached) {
-          return { ...(cached.body as Record<string, unknown>), idempotentReplay: true };
+          const prev = cached.body as {
+            ok?: boolean;
+            provider?: "payme" | "click";
+            orderCode?: string;
+            txId?: string;
+            action?: "confirm" | "cancel";
+          };
+          return {
+            ok: Boolean(prev.ok ?? true),
+            provider: prev.provider ?? provider,
+            orderCode: String(prev.orderCode ?? cleanOrderCode),
+            txId: String(prev.txId ?? cleanTxId),
+            action: prev.action ?? payload.action,
+            idempotentReplay: true,
+          };
         }
 
         const ordRes = await client.query(
