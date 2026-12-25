@@ -78,14 +78,17 @@ export interface OrderItem {
   deliveryPin: string;
   courierName: string | null;
   status:
+    | "pending_payment"
     | "reserved"
+    | "confirmed"
     | "batched_for_courier"
     | "courier_assigned"
     | "picked_up"
     | "delivered"
     | "disputed"
     | "refunded"
-    | "cancelled";
+    | "cancelled"
+    | "expired";
   escrowStatus: "held" | "released" | "refunded" | "disputed_hold";
   pinIssueFlagged: boolean;
   paymentMethod?: "card_p2p" | "payme" | "click" | "demo_escrow";

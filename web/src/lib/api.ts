@@ -327,10 +327,55 @@ export async function createRemoteOrder(payload: {
   sourceChannel?: "web" | "voice_ai";
   paymentMethod?: "card_p2p" | "payme" | "click" | "demo_escrow";
   paymentRef?: string;
+  idempotencyKey?: string;
 }): Promise<ApiResult<RawRemoteOrder & { state?: RemoteSnapshot }>> {
+  const idemKey = payload.idempotencyKey ?? makeIdempotencyKey("order");
   return fetchJson("/api/orders", {
     method: "POST",
+    headers: { "Idempotency-Key": idemKey },
+    body: JSON.stringify({ ...payload, idempotencyKey: idemKey }),
+  });
+}
+
+export interface MyStudentProfileResponse {
+  id: string;
+  userId: string;
+  fullName: string;
+  email: string;
+  universityName: string;
+  universityEmail: string;
+  studentIdCode: string;
+  dormName: string;
+  dormRoom: string;
+  verificationMethod: string;
+  status: "pending" | "verified" | "rejected";
+  verificationNote: string | null;
+}
+
+export async function fetchMyStudentProfile(): Promise<
+  ApiResult<{ student: MyStudentProfileResponse | null }>
+> {
+  return fetchJson("/api/students/me", { method: "GET" });
+}
+
+export async function submitStudentVerificationRequest(payload: {
+  universityName: string;
+  universityEmail?: string;
+  studentIdCode: string;
+  dormName?: string;
+  dormRoom?: string;
+}): Promise<ApiResult<{ student: MyStudentProfileResponse }>> {
+  return fetchJson("/api/students/verify-request", {
+    method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+export async function acceptRemoteCourierOrder(
+  orderId: string
+): Promise<ApiResult<{ id: string; orderCode: string; status: string; state?: RemoteSnapshot }>> {
+  return fetchJson(`/api/orders/${encodeURIComponent(orderId)}/accept`, {
+    method: "POST",
   });
 }
 

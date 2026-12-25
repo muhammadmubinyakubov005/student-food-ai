@@ -3,6 +3,8 @@ import type { NextFunction, Request, Response } from "express";
 import twilio from "twilio";
 import { config } from "../config.js";
 import { getSupabaseAdmin } from "../supabaseClient.js";
+import { isPgConfigured } from "../db/pool.js";
+import { pgRepo } from "../db/repository.js";
 
 export type AuthRole = "anon" | "student" | "courier" | "restaurant" | "admin";
 
@@ -70,6 +72,12 @@ export async function verifySupabaseJwt(token: string): Promise<AuthActor | null
     };
     const authUserId = String(userJson.id ?? "").trim();
     if (!authUserId) return null;
+
+    // Prefer direct PostgreSQL lookup when DATABASE_URL is configured
+    if (isPgConfigured()) {
+      const pgActor = await pgRepo.resolveActorByAuthUid(authUserId);
+      if (pgActor) return pgActor;
+    }
 
     const sbAdmin = getSupabaseAdmin();
     if (sbAdmin) {

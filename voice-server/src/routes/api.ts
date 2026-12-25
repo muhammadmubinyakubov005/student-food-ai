@@ -1,6 +1,20 @@
 import { Router } from "express";
 import { config } from "../config.js";
 import { HttpError, store } from "../store.js";
+import { isPgConfigured } from "../db/pool.js";
+import { pgRepo } from "../db/repository.js";
+import {
+  createOrderSchema,
+  deliverPinSchema,
+  disputeResolveSchema,
+  parseWithZod,
+  pickupQrSchema,
+  publishBatchSchema,
+  studentVerifyRequestSchema,
+  studentVerifyReviewSchema,
+  transitionOrderSchema,
+  updateBatchSchema,
+} from "../db/schemas.js";
 import {
   runVoiceTurn,
   synthesizeVoiceAudio,
@@ -9,6 +23,7 @@ import {
   VoiceRole,
 } from "../geminiTools.js";
 import {
+  AuthActor,
   createRateLimiter,
   requireAdminAuth,
   requireAuth,
@@ -16,6 +31,20 @@ import {
   resolveActorFromRequest,
 } from "../middleware/security.js";
 import { getSupabasePersistenceStatus } from "../supabaseSync.js";
+
+async function snapshotFor(actor: AuthActor) {
+  return isPgConfigured()
+    ? pgRepo.getSnapshotForActor(actor)
+    : store.getSnapshotForActor(actor);
+}
+
+function sendError(res: import("express").Response, err: unknown, fallback: string) {
+  if (err instanceof HttpError) {
+    res.status(err.statusCode).json({ error: err.message, code: err.code });
+    return;
+  }
+  res.status(400).json({ error: err instanceof Error ? err.message : fallback });
+}
 
 export function createApiRouter(
   broadcastState: () => void,
@@ -35,7 +64,12 @@ export function createApiRouter(
       ttsVoice: config.geminiTtsVoice,
       twilioConfigured: config.twilio.isConfigured,
       supabaseConfigured: config.supabase.isConfigured,
-      persistenceMode: config.supabase.isConfigured ? "supabase_postgres" : "in_memory_demo",
+      postgresConfigured: isPgConfigured(),
+      persistenceMode: isPgConfigured()
+        ? "postgresql_primary"
+        : config.supabase.isConfigured
+        ? "supabase_postgres"
+        : "in_memory_demo",
       security: {
         rateLimitEnabled: true,
         strictRbac: true,
@@ -70,15 +104,80 @@ export function createApiRouter(
     res.json(status);
   });
 
-  // Scoped snapshot: unauthenticated callers receive ONLY public catalog data
-  router.get("/api/state", async (req, res) => {
-    const actor = await resolveActorFromRequest(req);
-    res.json(store.getSnapshotForActor(actor));
+  router.get("/api/admin/audit-logs", requireAdminAuth, async (req, res) => {
+    try {
+      const limit = Number(req.query.limit ?? 50);
+      if (isPgConfigured()) {
+        const logs = await pgRepo.getAuditLogs(Number.isFinite(limit) ? limit : 50);
+        res.json({ auditLogs: logs });
+        return;
+      }
+      res.json({ auditLogs: store.auditLogs.slice(0, 50) });
+    } catch (err) {
+      sendError(res, err, "Could not fetch audit logs");
+    }
   });
 
+  // Scoped snapshot: unauthenticated callers receive ONLY public catalog data
+  router.get("/api/state", async (req, res) => {
+    try {
+      const actor = await resolveActorFromRequest(req);
+      const snapshot = await snapshotFor(actor);
+      res.json(snapshot);
+    } catch (err) {
+      sendError(res, err, "Could not load state");
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // STUDENT MANUAL VERIFICATION ENDPOINTS (P1)
+  // --------------------------------------------------------------------------
+  router.get("/api/students/me", requireAuth, async (req, res) => {
+    try {
+      const actor = await resolveActorFromRequest(req);
+      if (!isPgConfigured()) {
+        res.json({ student: null, mode: "in_memory" });
+        return;
+      }
+      const student = await pgRepo.getMyStudentProfile(actor);
+      res.json({ student });
+    } catch (err) {
+      sendError(res, err, "Could not fetch student profile");
+    }
+  });
+
+  router.post("/api/students/verify-request", requireAuth, async (req, res) => {
+    try {
+      const actor = await resolveActorFromRequest(req);
+      const parsed = parseWithZod(studentVerifyRequestSchema, req.body);
+      if (!isPgConfigured()) {
+        res.status(503).json({
+          error: "Student verification requires PostgreSQL (DATABASE_URL).",
+          code: "DB_REQUIRED",
+        });
+        return;
+      }
+      const student = await pgRepo.submitStudentVerification(actor, parsed);
+      broadcastState();
+      res.status(201).json({ student });
+    } catch (err) {
+      sendError(res, err, "Could not submit verification request");
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // RESTAURANT BATCHES (Ownership enforced)
+  // --------------------------------------------------------------------------
   router.post("/api/batches", requireRoles("restaurant", "admin"), async (req, res) => {
     const actor = await resolveActorFromRequest(req);
     try {
+      if (isPgConfigured()) {
+        const parsed = parseWithZod(publishBatchSchema, req.body);
+        const batch = await pgRepo.publishBatch(actor, parsed);
+        broadcastState();
+        res.status(201).json({ ...batch, state: await snapshotFor(actor) });
+        return;
+      }
       const batch = store.publishBatch({
         restaurantId: req.body.restaurantId,
         title: String(req.body.title ?? "Evening Meal"),
@@ -92,19 +191,50 @@ export function createApiRouter(
         sourceChannel: req.body.sourceChannel ?? "merchant_web",
       });
       broadcastState();
-      res.status(201).json({ ...batch, state: store.getSnapshotForActor(actor) });
+      res.status(201).json({ ...batch, state: await snapshotFor(actor) });
     } catch (err) {
-      if (err instanceof HttpError) {
-        res.status(err.statusCode).json({ error: err.message, code: err.code });
-        return;
-      }
-      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to publish batch" });
+      sendError(res, err, "Failed to publish batch");
     }
   });
 
+  router.patch("/api/batches/:id", requireRoles("restaurant", "admin"), async (req, res) => {
+    const actor = await resolveActorFromRequest(req);
+    try {
+      const batchId = String(req.params.id ?? "");
+      if (!isPgConfigured()) {
+        res.status(503).json({ error: "PostgreSQL required for batch updates.", code: "DB_REQUIRED" });
+        return;
+      }
+      const patch = parseWithZod(updateBatchSchema, req.body);
+      const batch = await pgRepo.updateBatch(actor, batchId, patch);
+      broadcastState();
+      res.json({ ...batch, state: await snapshotFor(actor) });
+    } catch (err) {
+      sendError(res, err, "Failed to update batch");
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // ORDERS (ACID, Verified Student, Idempotency, Lifecycle, Ownership)
+  // --------------------------------------------------------------------------
   router.post("/api/orders", requireRoles("student", "courier", "admin"), async (req, res) => {
     const actor = await resolveActorFromRequest(req);
     try {
+      const headerIdem = String(req.headers["idempotency-key"] ?? "").trim();
+      if (isPgConfigured()) {
+        const parsed = parseWithZod(createOrderSchema, {
+          ...req.body,
+          idempotencyKey: req.body?.idempotencyKey ?? (headerIdem || undefined),
+        });
+        const order = await pgRepo.createOrder(actor, parsed);
+        broadcastState();
+        res.status(order.idempotentReplay ? 200 : 201).json({
+          ...order,
+          state: await snapshotFor(actor),
+        });
+        return;
+      }
+
       const order = store.createOrder({
         batchId: String(req.body?.batchId ?? ""),
         quantity: req.body?.quantity !== undefined ? Number(req.body.quantity) : 1,
@@ -119,13 +249,48 @@ export function createApiRouter(
         paymentRef: req.body?.paymentRef,
       });
       broadcastState();
-      res.status(201).json({ ...order, state: store.getSnapshotForActor(actor) });
+      res.status(201).json({ ...order, state: await snapshotFor(actor) });
     } catch (err) {
-      if (err instanceof HttpError) {
-        res.status(err.statusCode).json({ error: err.message, code: err.code });
+      sendError(res, err, "Failed to create order");
+    }
+  });
+
+  router.post(
+    "/api/orders/:id/accept",
+    requireRoles("courier", "student", "admin"),
+    async (req, res) => {
+      const actor = await resolveActorFromRequest(req);
+      try {
+        const orderId = String(req.params.id ?? "");
+        if (isPgConfigured()) {
+          const accepted = await pgRepo.acceptOrderAsCourier(actor, orderId);
+          broadcastState();
+          res.json({ ...accepted, state: await snapshotFor(actor) });
+          return;
+        }
+        const assigned = store.acceptCourierBatch("cour-1", orderId);
+        broadcastState();
+        res.json({ ...assigned, deliveryPin: "", pickupQrCode: "", state: await snapshotFor(actor) });
+      } catch (err) {
+        sendError(res, err, "Could not accept order");
+      }
+    }
+  );
+
+  router.post("/api/orders/:id/transition", requireAuth, async (req, res) => {
+    const actor = await resolveActorFromRequest(req);
+    try {
+      const orderId = String(req.params.id ?? "");
+      if (!isPgConfigured()) {
+        res.status(503).json({ error: "PostgreSQL required for order transitions.", code: "DB_REQUIRED" });
         return;
       }
-      res.status(400).json({ error: err instanceof Error ? err.message : "Failed to create order" });
+      const parsed = parseWithZod(transitionOrderSchema, req.body);
+      const updated = await pgRepo.transitionOrder(actor, orderId, parsed.status, parsed.reason);
+      broadcastState();
+      res.json({ ...updated, state: await snapshotFor(actor) });
+    } catch (err) {
+      sendError(res, err, "Could not transition order");
     }
   });
 
@@ -136,15 +301,13 @@ export function createApiRouter(
       const actor = await resolveActorFromRequest(req);
       try {
         const orderId = String(req.params.id ?? "");
-        const order = store.cancelOrder(orderId, actor);
+        const order = isPgConfigured()
+          ? await pgRepo.cancelOrder(actor, orderId)
+          : store.cancelOrder(orderId, actor);
         broadcastState();
-        res.json({ ...order, state: store.getSnapshotForActor(actor) });
+        res.json({ ...order, state: await snapshotFor(actor) });
       } catch (err) {
-        if (err instanceof HttpError) {
-          res.status(err.statusCode).json({ error: err.message, code: err.code });
-          return;
-        }
-        res.status(400).json({ error: err instanceof Error ? err.message : "Cancel failed" });
+        sendError(res, err, "Cancel failed");
       }
     }
   );
@@ -156,20 +319,23 @@ export function createApiRouter(
       const actor = await resolveActorFromRequest(req);
       try {
         const orderId = String(req.params.id ?? "");
+        if (isPgConfigured()) {
+          const parsed = parseWithZod(pickupQrSchema, req.body);
+          const order = await pgRepo.confirmPickupQr(actor, orderId, parsed.qrCode);
+          broadcastState();
+          res.json({ ...order, state: await snapshotFor(actor) });
+          return;
+        }
         const qrCode = String(req.body?.qrCode ?? "");
         const order = store.confirmPickupQr(orderId, qrCode);
         broadcastState();
         res.json({
           ...order,
           deliveryPin: actor.role === "admin" ? "****" : "",
-          state: store.getSnapshotForActor(actor),
+          state: await snapshotFor(actor),
         });
       } catch (err) {
-        if (err instanceof HttpError) {
-          res.status(err.statusCode).json({ error: err.message, code: err.code });
-          return;
-        }
-        res.status(400).json({ error: err instanceof Error ? err.message : "Pickup QR failed" });
+        sendError(res, err, "Pickup QR failed");
       }
     }
   );
@@ -182,19 +348,22 @@ export function createApiRouter(
       const actor = await resolveActorFromRequest(req);
       try {
         const orderId = String(req.params.id ?? "");
+        if (isPgConfigured()) {
+          const parsed = parseWithZod(deliverPinSchema, req.body);
+          const order = await pgRepo.verifyDeliveryPin(actor, orderId, parsed.pin);
+          broadcastState();
+          res.json({ ...order, state: await snapshotFor(actor) });
+          return;
+        }
         const order = store.verifyDeliveryPin(orderId, String(req.body?.pin ?? ""));
         broadcastState();
         res.json({
           ...order,
           deliveryPin: "",
-          state: store.getSnapshotForActor(actor),
+          state: await snapshotFor(actor),
         });
       } catch (err) {
-        if (err instanceof HttpError) {
-          res.status(err.statusCode).json({ error: err.message, code: err.code });
-          return;
-        }
-        res.status(400).json({ error: err instanceof Error ? err.message : "Delivery PIN failed" });
+        sendError(res, err, "Delivery PIN failed");
       }
     }
   );
@@ -206,15 +375,43 @@ export function createApiRouter(
       const actor = await resolveActorFromRequest(req);
       try {
         const orderId = String(req.params.id ?? "");
-        const order = store.flagPinIssue(orderId);
-        broadcastState();
-        res.json({ ...order, deliveryPin: "", state: store.getSnapshotForActor(actor) });
-      } catch (err) {
-        if (err instanceof HttpError) {
-          res.status(err.statusCode).json({ error: err.message, code: err.code });
+        if (isPgConfigured()) {
+          const order = await pgRepo.transitionOrder(
+            actor,
+            orderId,
+            "disputed",
+            String(req.body?.reason ?? "Missing buyer PIN at delivery")
+          );
+          broadcastState();
+          res.json({ ...order, deliveryPin: "", state: await snapshotFor(actor) });
           return;
         }
-        res.status(400).json({ error: err instanceof Error ? err.message : "PIN issue escalation failed" });
+        const order = store.flagPinIssue(orderId);
+        broadcastState();
+        res.json({ ...order, deliveryPin: "", state: await snapshotFor(actor) });
+      } catch (err) {
+        sendError(res, err, "PIN issue escalation failed");
+      }
+    }
+  );
+
+  // --------------------------------------------------------------------------
+  // COURIERS (Ownership enforced)
+  // --------------------------------------------------------------------------
+  router.get(
+    "/api/couriers/me",
+    requireRoles("courier", "student", "admin"),
+    async (req, res) => {
+      try {
+        const actor = await resolveActorFromRequest(req);
+        if (!isPgConfigured()) {
+          res.json({ courier: null, mode: "in_memory" });
+          return;
+        }
+        const courier = await pgRepo.getMyCourierProfile(actor);
+        res.json({ courier });
+      } catch (err) {
+        sendError(res, err, "Could not fetch courier profile");
       }
     }
   );
@@ -226,11 +423,13 @@ export function createApiRouter(
       const actor = await resolveActorFromRequest(req);
       try {
         const courierId = String(req.params.id ?? "");
-        const courier = store.toggleCourierOnline(courierId);
+        const courier = isPgConfigured()
+          ? await pgRepo.toggleCourierOnline(actor, courierId)
+          : store.toggleCourierOnline(courierId);
         broadcastState();
-        res.json({ ...courier, state: store.getSnapshotForActor(actor) });
+        res.json({ ...courier, state: await snapshotFor(actor) });
       } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : "Could not toggle courier status" });
+        sendError(res, err, "Could not toggle courier status");
       }
     }
   );
@@ -244,9 +443,9 @@ export function createApiRouter(
         const courierId = String(req.params.id ?? "");
         const courier = store.signCourierAgreement(courierId);
         broadcastState();
-        res.json({ ...courier, state: store.getSnapshotForActor(actor) });
+        res.json({ ...courier, state: await snapshotFor(actor) });
       } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : "Could not sign courier agreement" });
+        sendError(res, err, "Could not sign courier agreement");
       }
     }
   );
@@ -258,9 +457,9 @@ export function createApiRouter(
       const debtUsd = Number(req.body?.debtUsd ?? 4.5);
       const courier = store.simulateCourierBreach(courierId, Number.isFinite(debtUsd) ? debtUsd : 4.5);
       broadcastState();
-      res.json({ ...courier, state: store.getSnapshotForActor(actor) });
+      res.json({ ...courier, state: await snapshotFor(actor) });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : "Could not simulate courier breach" });
+      sendError(res, err, "Could not simulate courier breach");
     }
   });
 
@@ -270,9 +469,9 @@ export function createApiRouter(
       const courierId = String(req.params.id ?? "");
       const courier = store.payCourierDebt(courierId);
       broadcastState();
-      res.json({ ...courier, state: store.getSnapshotForActor(actor) });
+      res.json({ ...courier, state: await snapshotFor(actor) });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : "Could not settle courier debt" });
+      sendError(res, err, "Could not settle courier debt");
     }
   });
 
@@ -282,25 +481,24 @@ export function createApiRouter(
       const courierId = String(req.params.id ?? "");
       const courier = store.resetCourierLock(courierId);
       broadcastState();
-      res.json({ ...courier, state: store.getSnapshotForActor(actor) });
+      res.json({ ...courier, state: await snapshotFor(actor) });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : "Could not reset courier lock" });
+      sendError(res, err, "Could not reset courier lock");
     }
   });
 
+  // --------------------------------------------------------------------------
+  // ADMIN CONTROLS (Fail-closed RBAC)
+  // --------------------------------------------------------------------------
   router.post("/api/disputes/:id/resolve", requireAdminAuth, async (req, res) => {
     const actor = await resolveActorFromRequest(req);
-    const decision = String(req.body?.decision ?? "");
-    if (decision !== "dismiss" && decision !== "approve_appeal" && decision !== "uphold") {
-      res.status(400).json({ error: "decision must be 'dismiss', 'approve_appeal', or 'uphold'" });
-      return;
-    }
     try {
-      const dispute = store.resolveDispute(String(req.params.id ?? ""), decision);
+      const parsed = parseWithZod(disputeResolveSchema, req.body);
+      const dispute = store.resolveDispute(String(req.params.id ?? ""), parsed.decision);
       broadcastState();
-      res.json({ ...dispute, state: store.getSnapshotForActor(actor) });
+      res.json({ ...dispute, state: await snapshotFor(actor) });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : "Could not resolve dispute" });
+      sendError(res, err, "Could not resolve dispute");
     }
   });
 
@@ -314,9 +512,9 @@ export function createApiRouter(
     try {
       const rest = store.updateRestaurantStatus(String(req.params.id ?? ""), status);
       broadcastState();
-      res.json({ ...rest, state: store.getSnapshotForActor(actor) });
+      res.json({ ...rest, state: await snapshotFor(actor) });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : "Could not update restaurant status" });
+      sendError(res, err, "Could not update restaurant status");
     }
   });
 
@@ -330,25 +528,33 @@ export function createApiRouter(
     try {
       const rest = store.updateRestaurantCommission(String(req.params.id ?? ""), rate);
       broadcastState();
-      res.json({ ...rest, state: store.getSnapshotForActor(actor) });
+      res.json({ ...rest, state: await snapshotFor(actor) });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : "Could not update commission" });
+      sendError(res, err, "Could not update commission");
     }
   });
 
   router.post("/api/admin/students/:id/verify", requireAdminAuth, async (req, res) => {
     const actor = await resolveActorFromRequest(req);
-    const status = String(req.body?.status ?? "");
-    if (status !== "verified" && status !== "rejected") {
-      res.status(400).json({ error: "status must be 'verified' or 'rejected'" });
-      return;
-    }
     try {
-      const student = store.verifyStudentApplication(String(req.params.id ?? ""), status);
+      const studentId = String(req.params.id ?? "");
+      const parsed = parseWithZod(studentVerifyReviewSchema, req.body);
+      if (isPgConfigured()) {
+        const student = await pgRepo.reviewStudentVerification(
+          actor,
+          studentId,
+          parsed.status,
+          parsed.note
+        );
+        broadcastState();
+        res.json({ ...student, state: await snapshotFor(actor) });
+        return;
+      }
+      const student = store.verifyStudentApplication(studentId, parsed.status);
       broadcastState();
-      res.json({ ...student, state: store.getSnapshotForActor(actor) });
+      res.json({ ...student, state: await snapshotFor(actor) });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : "Could not verify student" });
+      sendError(res, err, "Could not verify student");
     }
   });
 
@@ -356,9 +562,12 @@ export function createApiRouter(
     const actor = await resolveActorFromRequest(req);
     store.resetDemo();
     broadcastState();
-    res.json({ ok: true, state: store.getSnapshotForActor(actor) });
+    res.json({ ok: true, state: await snapshotFor(actor) });
   });
 
+  // --------------------------------------------------------------------------
+  // VOICE AI (Authenticated + Role-checked)
+  // --------------------------------------------------------------------------
   router.post("/api/voice/simulate", requireAuth, async (req, res) => {
     const actor = await resolveActorFromRequest(req);
     const requestedRole = (req.body?.role as VoiceRole) ?? "student";
@@ -393,18 +602,22 @@ export function createApiRouter(
 
     const tts = includeAudio ? await synthesizeVoiceAudio(result.replyText, lang) : null;
 
-    const log = store.addVoiceLog({
+    const logEntry = {
       role: requestedRole,
       direction: "browser_sandbox",
       callerLabel: `Authenticated (${actor.role}, ${lang.toUpperCase()})`,
       summary: result.toolUsed ? `Executed ${result.toolUsed}` : "Voice conversation turn",
       toolCallName: result.toolUsed,
       transcript: [
-        { speaker: "caller", text: prompt },
+        { speaker: "caller" as const, text: prompt },
         ...(result.toolUsed ? [{ speaker: "tool" as const, text: `Called ${result.toolUsed}()` }] : []),
-        { speaker: "ai", text: result.replyText },
+        { speaker: "ai" as const, text: result.replyText },
       ],
-    });
+    };
+
+    const log = isPgConfigured()
+      ? await pgRepo.addVoiceLog({ actorUserId: actor.userId ?? null, ...logEntry })
+      : store.addVoiceLog(logEntry);
 
     broadcastState();
     res.json({
@@ -414,7 +627,7 @@ export function createApiRouter(
       ttsModel: tts?.model,
       ttsVoice: tts?.voice,
       log,
-      state: store.getSnapshotForActor(actor),
+      state: await snapshotFor(actor),
     });
   });
 

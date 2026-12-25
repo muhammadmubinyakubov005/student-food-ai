@@ -6,6 +6,7 @@ import {
   confirmRemotePickup,
   createRemoteOrder,
   fetchAuthenticatedMe,
+  fetchMyStudentProfile,
   fetchRemoteState,
   flagRemotePinIssue,
   getDashboardWsUrl,
@@ -25,6 +26,7 @@ import {
   signRemoteCourierAgreement,
   simulateRemoteCourierBreach,
   simulateVoiceTurn,
+  submitStudentVerificationRequest,
   testClickWebhook,
   testPaymeWebhook,
   toggleRemoteCourier,
@@ -201,13 +203,7 @@ export function useMarketplaceState() {
 
   const [verifyOpen, setVerifyOpen] = useState<boolean>(false);
   const [pledgeOpen, setPledgeOpen] = useState<boolean>(false);
-  const [verifiedStudent, setVerifiedStudent] = useState<VerifiedStudentInfo | null>({
-    fullName: "Azizbek Tursunov",
-    university: "Toshkent Davlat Iqtisodiyot Universiteti (TSUE)",
-    universityEmail: "aziz@student.edu",
-    studentIdCode: "TSUE-2027-0412",
-    dormRoom: "3-yotoqxona, 308-xona",
-  });
+  const [verifiedStudent, setVerifiedStudent] = useState<VerifiedStudentInfo | null>(null);
 
   const [voiceRole, setVoiceRole] = useState<VoiceRole>("student");
   const [voiceInput, setVoiceInput] = useState<string>("");
@@ -304,21 +300,28 @@ export function useMarketplaceState() {
     };
   }, []);
 
-  // Keep API role context and default voice assistant role synced with authenticated user
+  // Keep API role context and student verification status synced with backend DB
   useEffect(() => {
     setApiRoleContext(authUser ? authUser.role : null);
-    if (authUser && authUser.role !== "admin") {
-      const nextVoiceRole: VoiceRole = authUser.role;
-      setVoiceRole(nextVoiceRole);
-      if (authUser.role === "student") {
-        setVerifiedStudent((prev) => ({
-          fullName: authUser.fullName,
-          university: prev?.university ?? "Toshkent Davlat Iqtisodiyot Universiteti (TSUE)",
-          universityEmail: authUser.email,
-          studentIdCode: prev?.studentIdCode ?? "TSUE-2026-001",
-          dormRoom: prev?.dormRoom ?? "3-yotoqxona, 308-xona",
-        }));
-      }
+    if (authUser && authUser.role === "student") {
+      setVoiceRole("student");
+      void fetchMyStudentProfile().then((res) => {
+        if (res.ok && res.data?.student) {
+          const st = res.data.student;
+          setVerifiedStudent({
+            fullName: st.fullName || authUser.fullName,
+            university: st.universityName,
+            universityEmail: st.universityEmail || authUser.email,
+            studentIdCode: st.studentIdCode,
+            dormRoom: st.dormRoom,
+            status: st.status,
+          });
+        }
+      });
+    } else if (authUser && authUser.role !== "admin") {
+      setVoiceRole(authUser.role);
+    } else if (!authUser) {
+      setVerifiedStudent(null);
     }
   }, [authUser, lang]);
 
@@ -602,6 +605,34 @@ export function useMarketplaceState() {
       lang === "uz"
         ? `${newBatch.initialQty}x ${newBatch.title} qo'shildi.`
         : `Published ${newBatch.initialQty}x ${newBatch.title}.`
+    );
+  };
+
+  const handleSubmitStudentVerification = async (info: VerifiedStudentInfo) => {
+    const res = await submitStudentVerificationRequest({
+      universityName: info.university,
+      universityEmail: info.universityEmail || undefined,
+      studentIdCode: info.studentIdCode,
+      dormRoom: info.dormRoom || undefined,
+    });
+    if (res.ok && res.data?.student) {
+      setVerifiedStudent({
+        ...info,
+        studentIdCode: res.data.student.studentIdCode,
+        status: res.data.student.status,
+      });
+      showToast(
+        lang === "uz"
+          ? "So'rovingiz qabul qilindi! Admin tekshiruvidan so'ng buyurtma berish ochiladi."
+          : "Verification request submitted! Ordering unlocks after admin approval."
+      );
+      return;
+    }
+    showToast(
+      res.error ??
+        (lang === "uz"
+          ? "Talaba ID yuborishda xatolik yuz berdi."
+          : "Could not submit verification request.")
     );
   };
 
@@ -1278,6 +1309,7 @@ export function useMarketplaceState() {
     setTranscript,
     clearVoiceChat,
     handleSignOut,
+    handleSubmitStudentVerification,
     addBatch,
     handleReserve,
     handleCancelOrder,

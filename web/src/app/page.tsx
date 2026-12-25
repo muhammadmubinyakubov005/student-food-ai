@@ -131,14 +131,7 @@ export default function StudentFoodAIApp() {
         open={s.verifyOpen}
         current={s.verifiedStudent}
         onClose={() => s.setVerifyOpen(false)}
-        onVerify={(info) => {
-          s.setVerifiedStudent(info);
-          s.showToast(
-            s.lang === "uz"
-              ? `Talaba tasdiqlandi: ${info.fullName}`
-              : `Verified student: ${info.fullName}`
-          );
-        }}
+        onVerify={(info) => void s.handleSubmitStudentVerification(info)}
       />
 
       <CourierPledgeModal

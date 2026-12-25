@@ -4,6 +4,8 @@ import cors from "cors";
 import { WebSocketServer, WebSocket } from "ws";
 import { config } from "./config.js";
 import { store } from "./store.js";
+import { isPgConfigured } from "./db/pool.js";
+import { pgRepo } from "./db/repository.js";
 import { runVoiceTurn } from "./geminiTools.js";
 import { createApiRouter } from "./routes/api.js";
 import { createTwilioRouter } from "./routes/twilio.js";
@@ -74,8 +76,21 @@ export function createApp(options?: CreateAppOptions) {
   function broadcastState(): void {
     for (const [client, actor] of dashboardClients.entries()) {
       if (client.readyState === WebSocket.OPEN) {
-        const scoped = store.getSnapshotForActor(actor);
-        client.send(JSON.stringify({ type: "state_update", data: scoped }));
+        if (isPgConfigured()) {
+          void pgRepo
+            .getSnapshotForActor(actor)
+            .then((scoped) => {
+              if (client.readyState === WebSocket.OPEN) {
+                client.send(JSON.stringify({ type: "state_update", data: scoped }));
+              }
+            })
+            .catch(() => {
+              // Ignore transient snapshot errors during broadcast
+            });
+        } else {
+          const scoped = store.getSnapshotForActor(actor);
+          client.send(JSON.stringify({ type: "state_update", data: scoped }));
+        }
       }
     }
   }
@@ -103,18 +118,18 @@ export function createApp(options?: CreateAppOptions) {
         String(url.searchParams.get("token") ?? "").trim() ||
         extractBearerToken(request.headers.authorization);
 
-      void resolveActorFromToken(token).then((actor) => {
+      void resolveActorFromToken(token).then(async (actor) => {
         if (!actor.authenticated || !actor.isActive) {
           ws.close(4001, "Unauthorized: valid JWT required for dashboard WebSocket");
           return;
         }
         dashboardClients.set(ws, actor);
-        ws.send(
-          JSON.stringify({
-            type: "state_update",
-            data: store.getSnapshotForActor(actor),
-          })
-        );
+        const snapshot = isPgConfigured()
+          ? await pgRepo.getSnapshotForActor(actor)
+          : store.getSnapshotForActor(actor);
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "state_update", data: snapshot }));
+        }
       });
 
       ws.on("close", () => dashboardClients.delete(ws));
