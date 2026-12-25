@@ -1,0 +1,189 @@
+import http from "node:http";
+import express from "express";
+import cors from "cors";
+import { WebSocketServer, WebSocket } from "ws";
+import { config } from "./config.js";
+import { store } from "./store.js";
+import { runVoiceTurn } from "./geminiTools.js";
+import { createApiRouter } from "./routes/api.js";
+import { createTwilioRouter } from "./routes/twilio.js";
+import { createPaymentsRouter } from "./routes/payments.js";
+import {
+  AuthActor,
+  createRateLimiter,
+  extractBearerToken,
+  resolveActorFromToken,
+  securityHeaders,
+  setTokenVerifierForTest,
+  TokenVerifier,
+  verifyVoiceWsToken,
+} from "./middleware/security.js";
+
+export interface CreateAppOptions {
+  tokenVerifier?: TokenVerifier;
+  disableRateLimit?: boolean;
+}
+
+export function createApp(options?: CreateAppOptions) {
+  if (options?.tokenVerifier) {
+    setTokenVerifierForTest(options.tokenVerifier);
+  }
+
+  const app = express();
+  app.set("trust proxy", 1);
+  app.use(securityHeaders);
+  app.use(
+    cors({
+      origin(origin, callback) {
+        if (!origin) {
+          callback(null, true);
+          return;
+        }
+        const normalized = origin.trim().replace(/\/$/, "");
+        if (config.corsOrigins.includes(normalized)) {
+          callback(null, true);
+          return;
+        }
+        callback(null, false);
+      },
+      credentials: true,
+      methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+      allowedHeaders: [
+        "Content-Type",
+        "Authorization",
+        "x-admin-api-key",
+        "idempotency-key",
+      ],
+    })
+  );
+  app.use(express.json({ limit: "4mb" }));
+  app.use(express.urlencoded({ extended: true }));
+
+  if (!options?.disableRateLimit) {
+    app.use("/api", createRateLimiter({ windowMs: 60_000, max: 120, keyPrefix: "api" }));
+    app.use(
+      ["/twilio/outbound", "/twilio/sms"],
+      createRateLimiter({ windowMs: 60_000, max: 20, keyPrefix: "twilio-out" })
+    );
+  }
+
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ noServer: true });
+  const dashboardClients = new Map<WebSocket, AuthActor>();
+
+  function broadcastState(): void {
+    for (const [client, actor] of dashboardClients.entries()) {
+      if (client.readyState === WebSocket.OPEN) {
+        const scoped = store.getSnapshotForActor(actor);
+        client.send(JSON.stringify({ type: "state_update", data: scoped }));
+      }
+    }
+  }
+
+  app.use(createApiRouter(broadcastState, { disablePinRateLimit: options?.disableRateLimit }));
+  app.use(createPaymentsRouter(broadcastState));
+  app.use(createTwilioRouter(broadcastState));
+
+  server.on("upgrade", (request, socket, head) => {
+    const url = new URL(request.url ?? "/", `http://localhost:${config.port}`);
+    if (url.pathname === "/ws" || url.pathname === "/ws/dashboard") {
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit("connection", ws, request);
+      });
+    } else {
+      socket.destroy();
+    }
+  });
+
+  wss.on("connection", (ws, request) => {
+    const url = new URL(request.url ?? "/", `http://localhost:${config.port}`);
+
+    if (url.pathname === "/ws/dashboard") {
+      const token =
+        String(url.searchParams.get("token") ?? "").trim() ||
+        extractBearerToken(request.headers.authorization);
+
+      void resolveActorFromToken(token).then((actor) => {
+        if (!actor.authenticated || !actor.isActive) {
+          ws.close(4001, "Unauthorized: valid JWT required for dashboard WebSocket");
+          return;
+        }
+        dashboardClients.set(ws, actor);
+        ws.send(
+          JSON.stringify({
+            type: "state_update",
+            data: store.getSnapshotForActor(actor),
+          })
+        );
+      });
+
+      ws.on("close", () => dashboardClients.delete(ws));
+      return;
+    }
+
+    // Voice WebSocket (/ws): strictly requires valid short-lived HMAC-SHA256 token
+    const wsToken = String(url.searchParams.get("token") ?? "").trim();
+    const verified = verifyVoiceWsToken(wsToken);
+    if (!verified.valid || !verified.role) {
+      ws.close(4003, verified.error ?? "Forbidden: valid signed voice token required");
+      return;
+    }
+
+    const role = verified.role;
+    const lang = verified.lang ?? "en";
+    let lastInteractionId: string | undefined;
+    let callerLabel = "Twilio Caller";
+    const transcript: Array<{ speaker: "caller" | "ai" | "tool"; text: string }> = [];
+
+    ws.on("message", async (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString()) as {
+          type: string;
+          from?: string;
+          voicePrompt?: string;
+        };
+
+        if (msg.type === "setup") {
+          callerLabel = msg.from ?? callerLabel;
+          console.log(`[ConversationRelay] Setup role=${role} lang=${lang} from=${callerLabel}`);
+          return;
+        }
+
+        if (msg.type === "prompt" && msg.voicePrompt) {
+          transcript.push({ speaker: "caller", text: msg.voicePrompt });
+          const result = await runVoiceTurn({
+            role,
+            lang,
+            userPrompt: msg.voicePrompt,
+            previousInteractionId: lastInteractionId,
+          });
+          lastInteractionId = result.interactionId;
+          if (result.toolUsed) {
+            transcript.push({ speaker: "tool", text: `Called ${result.toolUsed}()` });
+          }
+          transcript.push({ speaker: "ai", text: result.replyText });
+
+          ws.send(JSON.stringify({ type: "text", token: result.replyText, last: true }));
+          broadcastState();
+        }
+      } catch (err) {
+        console.error("[WS Error]", err);
+      }
+    });
+
+    ws.on("close", () => {
+      if (transcript.length > 0) {
+        store.addVoiceLog({
+          role,
+          direction: "inbound",
+          callerLabel,
+          summary: `Live Twilio call (${transcript.length} turns)`,
+          transcript,
+        });
+        broadcastState();
+      }
+    });
+  });
+
+  return { app, server, wss, broadcastState };
+}

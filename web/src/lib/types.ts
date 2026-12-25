@@ -23,6 +23,7 @@ export interface FoodBatch {
   restaurantName: string;
   title: string;
   storageType: StorageType;
+  dietaryTags?: string[];
   allergens: string[];
   cookedAt: string;
   expiresAt: string;

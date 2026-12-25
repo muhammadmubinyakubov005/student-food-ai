@@ -10,7 +10,11 @@ import {
   VoiceLang,
   VoiceRole,
 } from "../geminiTools.js";
-import { twilioSignatureMiddleware } from "../middleware/security.js";
+import {
+  requireAuth,
+  signVoiceWsToken,
+  twilioSignatureMiddleware,
+} from "../middleware/security.js";
 
 const AUDIO_CACHE_MAX = 80;
 const AUDIO_DEFAULT_TTL_MS = 15 * 60_000;
@@ -429,8 +433,9 @@ export function createTwilioRouter(broadcastState: () => void): Router {
       return;
     }
 
+    const wsToken = signVoiceWsToken(role, lang);
     const wsTarget = escapeXml(
-      `${config.wsUrl}/ws?role=${encodeURIComponent(role)}&lang=${encodeURIComponent(lang)}`
+      `${config.wsUrl}/ws?token=${encodeURIComponent(wsToken)}`
     );
     const relayTwiml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
@@ -859,7 +864,7 @@ export function createTwilioRouter(broadcastState: () => void): Router {
   /**
    * Outbound Voice Call Trigger (Courier Dispatch, 15-min Late Check, 30s Missing-PIN Check)
    */
-  router.post("/twilio/outbound", async (req, res) => {
+  router.post("/twilio/outbound", requireAuth, async (req, res) => {
     const to = String(req.body.to ?? "").trim();
     const role = parseRole(req.body.role);
     const lang = parseLang(req.body.lang, to);
@@ -929,7 +934,7 @@ export function createTwilioRouter(broadcastState: () => void): Router {
   /**
    * SMS Delivery PIN & Pickup QR Sender
    */
-  router.post("/twilio/sms", async (req, res) => {
+  router.post("/twilio/sms", requireAuth, async (req, res) => {
     const to = String(req.body.to ?? "").trim();
     const body = String(req.body.body ?? "").trim();
     if (!to || !body) {

@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { Router } from "express";
 import { config } from "../config.js";
-import { requireAdminAuth } from "../middleware/security.js";
+import { requireAdminAuth, resolveActorFromRequest } from "../middleware/security.js";
 import { HttpError, store } from "../store.js";
 
 interface CachedIdempotencyEntry {
@@ -43,16 +43,17 @@ function saveIdempotency(key: string, status: number, body: unknown): void {
 export function createPaymentsRouter(broadcastState: () => void): Router {
   const router = Router();
 
-  router.get("/api/payments/summary", (_req, res) => {
+  router.get("/api/payments/summary", requireAdminAuth, (_req, res) => {
     res.json({
       payments: store.payments,
       weeklyPayouts: store.getWeeklyPayouts(),
     });
   });
 
-  router.post("/api/payments/:orderId/refund", requireAdminAuth, (req, res) => {
+  router.post("/api/payments/:orderId/refund", requireAdminAuth, async (req, res) => {
+    const actor = await resolveActorFromRequest(req);
     const rawKey = String(req.headers["idempotency-key"] ?? "").trim();
-    const orderIdParam = String(req.params.orderId);
+    const orderIdParam = String(req.params.orderId ?? "");
     const cacheKey = rawKey ? `refund:${orderIdParam}:${rawKey}` : "";
     const cached = readIdempotency(cacheKey);
     if (cached) {
@@ -70,7 +71,7 @@ export function createPaymentsRouter(broadcastState: () => void): Router {
         reason || "Admin refund issued",
         amountUsd
       );
-      const body = { ...order, state: store.getSnapshot() };
+      const body = { ...order, state: store.getSnapshotForActor(actor) };
       saveIdempotency(cacheKey, 200, body);
       broadcastState();
       res.json(body);
@@ -83,7 +84,8 @@ export function createPaymentsRouter(broadcastState: () => void): Router {
     }
   });
 
-  router.post("/api/payments/payouts/run-sunday", requireAdminAuth, (req, res) => {
+  router.post("/api/payments/payouts/run-sunday", requireAdminAuth, async (req, res) => {
+    const actor = await resolveActorFromRequest(req);
     const rawKey = String(req.headers["idempotency-key"] ?? "").trim();
     const cacheKey = rawKey ? `payout:${rawKey}` : "";
     const cached = readIdempotency(cacheKey);
@@ -95,7 +97,7 @@ export function createPaymentsRouter(broadcastState: () => void): Router {
 
     try {
       const payout = store.executeSundayPayout();
-      const body = { payout, state: store.getSnapshot() };
+      const body = { payout, state: store.getSnapshotForActor(actor) };
       saveIdempotency(cacheKey, 200, body);
       broadcastState();
       res.json(body);
@@ -192,7 +194,6 @@ export function createPaymentsRouter(broadcastState: () => void): Router {
               : { perform_time: Date.now(), state: 2 }),
             idempotentReplay: out.idempotentReplay,
           },
-          state: store.getSnapshot(),
         });
         return;
       } catch (err) {
@@ -280,7 +281,6 @@ export function createPaymentsRouter(broadcastState: () => void): Router {
         idempotentReplay: out.idempotentReplay,
         error: 0,
         error_note: "Success",
-        state: store.getSnapshot(),
       });
     } catch (err) {
       res.status(400).json({

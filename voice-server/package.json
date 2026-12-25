@@ -6,7 +6,9 @@
   "main": "dist/server.js",
   "scripts": {
     "dev": "tsx watch src/server.ts",
+    "typecheck": "tsc --noEmit",
     "build": "tsc",
+    "test": "tsx --test tests/*.test.ts",
     "start": "node dist/server.js"
   },
   "dependencies": {
