@@ -786,9 +786,31 @@ class LiveCampusStore {
       .filter((b) => b.status === "active" && b.remainingQty > 0 && b.currentPrice <= budget)
       .sort((a, b) => a.currentPrice - b.currentPrice);
 
+    const uzSynonyms: Record<string, string> = {
+      issiq: "hot",
+      halol: "halal",
+      palov: "plov",
+      osh: "plov",
+      somsa: "samsa",
+      lagmon: "lagman",
+      pishiriq: "bakery",
+      shirinlik: "bakery",
+      non: "bakery",
+      sovuq: "chilled",
+      salqin: "chilled",
+      taom: "",
+      ovqat: "",
+      yegulik: "",
+      qanday: "",
+      bor: "",
+      arzon: "",
+    };
+
     const tokens = query
       .toLowerCase()
+      .replace(/['‘’`]/g, "")
       .split(/[^a-z0-9]+/)
+      .map((tok) => (tok in uzSynonyms ? uzSynonyms[tok] : tok))
       .filter((tok) => tok.length > 1 && !SEARCH_STOP_WORDS.has(tok));
 
     if (tokens.length === 0) {
