@@ -325,7 +325,7 @@ export interface SynthesizedAudio {
   voice: string;
 }
 
-const TTS_TIMEOUT_MS = 12_000;
+const TTS_TIMEOUT_MS = 20_000;
 
 /**
  * Generates crisp natural neural speech using Gemini 3.8 Flash-Lite TTS (Interactions API v1beta).
@@ -333,7 +333,8 @@ const TTS_TIMEOUT_MS = 12_000;
  */
 export async function synthesizeVoiceAudio(
   rawText: string,
-  lang: VoiceLang = "en"
+  lang: VoiceLang = "en",
+  timeoutMs = TTS_TIMEOUT_MS
 ): Promise<SynthesizedAudio | null> {
   const apiKey = config.geminiApiKey;
   if (!apiKey || apiKey === "your_gemini_api_key_here") return null;
@@ -350,7 +351,7 @@ export async function synthesizeVoiceAudio(
   try {
     const ai = new GoogleGenAI({
       apiKey,
-      httpOptions: { apiVersion: "v1beta", timeout: TTS_TIMEOUT_MS },
+      httpOptions: { apiVersion: "v1beta", timeout: timeoutMs },
     });
 
     const interaction = await withTimeout(
@@ -369,7 +370,7 @@ export async function synthesizeVoiceAudio(
           speech_config: [{ voice: TTS_VOICE_NAME }],
         } as unknown as Record<string, unknown>,
       }),
-      TTS_TIMEOUT_MS
+      timeoutMs
     );
 
     const outAudio = interaction.output_audio;

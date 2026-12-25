@@ -40,23 +40,23 @@ const recordJobs = new Map<string, RecordJob>();
 const GREETINGS: Record<VoiceLang, Record<VoiceRole, string>> = {
   uz: {
     restaurant:
-      "Assalomu alaykum! Men Student Food AI yordamchisiman. Bugun qaysi issiq taomlardan nechta porsiya qoldi va soat nechada yopilasiz? Qisqa signaldan keyin bemalol gapiring.",
+      "Assalomu alaykum! Qaysi taomdan nechta porsiya qoldi? Signaldan keyin gapiring.",
     student:
-      "Assalomu alaykum! Men Student Food AI yordamchisiman. Qancha budjetga qanday issiq ovqat qidiryapsiz? Ayting, hozir topib beraman. Qisqa signaldan keyin bemalol gapiring.",
+      "Assalomu alaykum! Qancha budjetga qanday issiq ovqat kerak? Signaldan keyin gapiring.",
     courier:
-      "Salom kuryer! Kampus yaqinida yangi yetkazib berish buyurtmasi tayyor. Tafsilotlarni eshitib qabul qilasizmi? Qisqa signaldan keyin bemalol gapiring.",
+      "Salom kuryer! Yangi yetkazib berish tayyor, qabul qilasizmi? Signaldan keyin gapiring.",
     safety_check:
-      "Assalomu alaykum! Bu Student Food AI xavfsizlik tekshiruvi. Faol buyurtmangiz bilan hammasi joyidami? Qisqa signaldan keyin bemalol gapiring.",
+      "Assalomu alaykum! Buyurtmangiz bilan hammasi joyidami? Signaldan keyin gapiring.",
   },
   en: {
     restaurant:
-      "Welcome to Student Food AI! Tell me what fresh surplus food is left tonight, how many portions, and when you close. Please speak right after the beep.",
+      "Welcome to Student Food AI! What surplus food is left tonight? Speak after the beep.",
     student:
-      "Hi! I am your Student Food AI concierge. Tell me your budget and what kind of evening meal you want near campus. Please speak right after the beep.",
+      "Hi! What budget and meal are you looking for near campus? Speak after the beep.",
     courier:
-      "Hey Campus Runner! We have a dorm delivery batch ready on your walk home. Would you like to hear the details? Please speak right after the beep.",
+      "Hey Campus Runner! Ready for a dorm delivery on your way? Speak after the beep.",
     safety_check:
-      "Hi, this is the Student Food AI automated safety check. Is everything okay with your active campus delivery? Please speak right after the beep.",
+      "Hi, Student Food AI safety check. Is your delivery okay? Speak after the beep.",
   },
 };
 
@@ -224,7 +224,7 @@ async function buildPromptTag(
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const tts = await Promise.race([
-      synthesizeVoiceAudio(text, lang),
+      synthesizeVoiceAudio(text, lang, timeoutMs),
       new Promise<null>((resolve) => {
         timer = setTimeout(() => resolve(null), timeoutMs);
       }),
@@ -864,35 +864,37 @@ export function createTwilioRouter(broadcastState: () => void): Router {
       return;
     }
 
-    // Pre-warm greeting, thinking bridge, reprompt & goodbye WAV clips while the phone is ringing
-    void buildPromptTag(
-      GREETINGS[lang][role],
-      lang,
-      `greet-${lang}-${role}`,
-      AUDIO_STATIC_TTL_MS,
-      TTS_PREWARM_TIMEOUT_MS
-    );
-    void buildPromptTag(
-      THINKING_PROMPTS[lang],
-      lang,
-      `thinking-${lang}`,
-      AUDIO_STATIC_TTL_MS,
-      TTS_PREWARM_TIMEOUT_MS
-    );
-    void buildPromptTag(
-      REPROMPTS[lang],
-      lang,
-      `reprompt-${lang}`,
-      AUDIO_STATIC_TTL_MS,
-      TTS_PREWARM_TIMEOUT_MS
-    );
-    void buildPromptTag(
-      GOODBYES[lang],
-      lang,
-      `goodbye-${lang}`,
-      AUDIO_STATIC_TTL_MS,
-      TTS_PREWARM_TIMEOUT_MS
-    );
+    // Pre-warm sequentially so Gemini TTS rate limits never spike concurrently while phone rings
+    void (async () => {
+      await buildPromptTag(
+        GREETINGS[lang][role],
+        lang,
+        `greet-${lang}-${role}`,
+        AUDIO_STATIC_TTL_MS,
+        TTS_PREWARM_TIMEOUT_MS
+      );
+      await buildPromptTag(
+        THINKING_PROMPTS[lang],
+        lang,
+        `thinking-${lang}`,
+        AUDIO_STATIC_TTL_MS,
+        TTS_PREWARM_TIMEOUT_MS
+      );
+      await buildPromptTag(
+        REPROMPTS[lang],
+        lang,
+        `reprompt-${lang}`,
+        AUDIO_STATIC_TTL_MS,
+        TTS_PREWARM_TIMEOUT_MS
+      );
+      await buildPromptTag(
+        GOODBYES[lang],
+        lang,
+        `goodbye-${lang}`,
+        AUDIO_STATIC_TTL_MS,
+        TTS_PREWARM_TIMEOUT_MS
+      );
+    })();
 
     if (!config.twilio.isConfigured) {
       const simulated = store.addVoiceLog({
