@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
+  ChevronDown,
+  ChevronUp,
   MessageSquare,
   Mic,
   PhoneCall,
@@ -49,6 +51,7 @@ interface SpeechRecognitionLike {
 }
 
 type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+type SandboxTab = "ai" | "twilio" | "pricing";
 
 const ROLE_OPTIONS: VoiceRole[] = ["restaurant", "student", "courier", "safety_check"];
 
@@ -119,12 +122,16 @@ export function VoiceSandbox({
   onNotify,
 }: VoiceSandboxProps) {
   const t = I18N[lang];
+  const [expanded, setExpanded] = useState(true);
+  const [activeTab, setActiveTab] = useState<SandboxTab>("ai");
   const [micActive, setMicActive] = useState(false);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    transcriptEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [transcript]);
+    if (expanded && activeTab === "ai") {
+      transcriptEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    }
+  }, [transcript, expanded, activeTab]);
 
   const handleMic = () => {
     const win = window as unknown as {
@@ -159,16 +166,23 @@ export function VoiceSandbox({
     }
   };
 
+  const tabItems: Array<{ id: SandboxTab; label: string; icon: typeof Mic }> = [
+    { id: "ai", label: t.voicePanel.tabBrowserAi, icon: Mic },
+    { id: "twilio", label: t.voicePanel.tabTwilioPhone, icon: PhoneOutgoing },
+    { id: "pricing", label: t.voicePanel.tabPriceSim, icon: TrendingDown },
+  ];
+
   return (
-    <section className="mb-6 rounded-2xl border border-emerald-500/30 bg-gradient-to-br from-slate-900 to-emerald-950/30 p-5">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-400">
+    <section className="mb-6 rounded-2xl border border-emerald-500/30 bg-gradient-to-br from-slate-900 to-emerald-950/25 p-4 sm:p-5">
+      {/* Compact Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-400">
             <PhoneCall className="h-5 w-5" />
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-semibold text-white">{t.voiceTitle}</h2>
+              <h2 className="text-sm font-semibold text-white sm:text-base">{t.voiceTitle}</h2>
               <span
                 className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                   wsConnected
@@ -182,26 +196,13 @@ export function VoiceSandbox({
             <p className="text-xs text-slate-400">{t.voiceSub}</p>
           </div>
         </div>
+
         <div className="flex flex-wrap items-center gap-1.5">
-          {ROLE_OPTIONS.map((r) => (
-            <button
-              key={r}
-              type="button"
-              onClick={() => onChangeRole(r)}
-              className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                voiceRole === r
-                  ? "bg-emerald-500 text-slate-950"
-                  : "bg-slate-800 text-slate-300 hover:bg-slate-700"
-              }`}
-            >
-              {t.roles[r]}
-            </button>
-          ))}
           <button
             type="button"
             onClick={onToggleAudio}
             title="Toggle spoken AI audio"
-            className={`ml-1 inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium ${
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium ${
               audioEnabled
                 ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
                 : "border-slate-700 bg-slate-800 text-slate-400"
@@ -210,157 +211,221 @@ export function VoiceSandbox({
             {audioEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
             {audioEnabled ? t.audioOn : t.muted}
           </button>
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700"
+          >
+            {expanded ? (
+              <>
+                <ChevronUp className="h-3.5 w-3.5" /> {t.voicePanel.collapseBtn}
+              </>
+            ) : (
+              <>
+                <ChevronDown className="h-3.5 w-3.5" /> {t.voicePanel.expandBtn}
+              </>
+            )}
+          </button>
         </div>
       </div>
 
-      {/* Live Outbound Phone Call & SMS Bar */}
-      <div className="mb-4 rounded-xl border border-sky-500/30 bg-sky-500/10 p-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <PhoneOutgoing className="h-4 w-4 text-sky-300" />
-          <span className="text-xs font-medium text-sky-200">{t.callBarLabel}</span>
-          <input
-            value={phoneNumber}
-            onChange={(e) => onChangePhone(e.target.value)}
-            placeholder="+998200127556"
-            className="w-44 rounded-lg border border-sky-500/30 bg-slate-950/90 px-3 py-1.5 font-mono text-xs text-white focus:border-sky-400 focus:outline-none"
-          />
-          <button
-            type="button"
-            disabled={callBusy || !phoneNumber.trim()}
-            onClick={() => onCallPhone(phoneNumber.trim())}
-            className="rounded-lg bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
-          >
-            {callBusy ? t.dialing : t.callNow}
-          </button>
-          <button
-            type="button"
-            disabled={smsBusy || !phoneNumber.trim()}
-            onClick={() => onSendSms(phoneNumber.trim())}
-            className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50"
-          >
-            <MessageSquare className="h-3.5 w-3.5" />
-            {smsBusy ? t.sendingSms : t.sendSmsPinBtn}
-          </button>
-          <span className="text-[11px] text-slate-300">
-            <strong className="text-sky-300">{t.roles[voiceRole]}</strong> · {t.callRoleHint}
-          </span>
-        </div>
-        <p className="mt-1.5 text-[11px] text-slate-400">{t.trialHint}</p>
-      </div>
-
-      <div className="grid gap-4 lg:grid-cols-3">
-        <div className="lg:col-span-2">
-          <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px]">
-            <span className="text-slate-400">{t.quickPresetsLabel}</span>
-            {QUICK_PRESETS[voiceRole].map((preset) => (
-              <button
-                key={preset.label}
-                type="button"
-                disabled={voiceBusy}
-                onClick={() => {
-                  onChangeInput(preset.prompt);
-                  onRunVoice(preset.prompt);
-                }}
-                className="rounded-full border border-slate-700 bg-slate-800/80 px-2.5 py-0.5 text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50"
-              >
-                {preset.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            <input
-              value={voiceInput}
-              onChange={(e) => onChangeInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !voiceBusy) {
-                  e.preventDefault();
-                  onRunVoice();
-                }
-              }}
-              placeholder={t.promptPlaceholder}
-              className="min-w-[220px] flex-1 rounded-xl border border-slate-700 bg-slate-950/80 px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
-            />
-            <button
-              type="button"
-              onClick={handleMic}
-              className={`rounded-xl border px-3.5 py-2.5 text-sm font-semibold ${
-                micActive
-                  ? "border-rose-500/50 bg-rose-500/20 text-rose-300"
-                  : "border-sky-500/40 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25"
-              }`}
-            >
-              {t.micBtn}
-            </button>
-            <button
-              type="button"
-              onClick={() => onRunVoice()}
-              disabled={voiceBusy}
-              className="flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
-            >
-              <Mic className="h-4 w-4" />
-              {voiceBusy ? t.runningVoice : t.runVoice}
-            </button>
-          </div>
-          <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
-            <div className="max-h-44 space-y-2 overflow-y-auto text-xs">
-              {transcript.map((item, idx) => (
-                <div
-                  key={idx}
-                  className={
-                    item.speaker === "tool"
-                      ? "font-mono text-amber-300"
-                      : item.speaker === "caller"
-                      ? "text-sky-300"
-                      : "text-emerald-300"
-                  }
-                >
-                  <span className="font-semibold uppercase">{item.speaker}:</span> {item.text}
-                </div>
-              ))}
-              <div ref={transcriptEndRef} />
-            </div>
-            {transcript.length > 1 && (
-              <div className="mt-2 flex justify-end border-t border-slate-800/80 pt-2">
+      {expanded && (
+        <div className="mt-4 space-y-4">
+          {/* Clean 3-tab Switcher */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-3">
+            <div className="flex flex-wrap gap-1.5">
+              {tabItems.map(({ id, label, icon: Icon }) => (
                 <button
+                  key={id}
                   type="button"
-                  onClick={onClearTranscript}
-                  className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-200"
+                  onClick={() => setActiveTab(id)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition ${
+                    activeTab === id
+                      ? "bg-emerald-500 text-slate-950"
+                      : "bg-slate-800/80 text-slate-300 hover:bg-slate-700"
+                  }`}
                 >
-                  <Trash2 className="h-3 w-3" /> {t.clearLog}
+                  <Icon className="h-3.5 w-3.5" />
+                  {label}
                 </button>
+              ))}
+            </div>
+
+            {activeTab !== "pricing" && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {ROLE_OPTIONS.map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => onChangeRole(r)}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                      voiceRole === r
+                        ? "border border-sky-400/50 bg-sky-500/20 text-sky-200"
+                        : "bg-slate-950/60 text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {t.roles[r]}
+                  </button>
+                ))}
               </div>
             )}
           </div>
-        </div>
 
-        <div className="flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-950/70 p-4">
-          <div>
-            <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
-              <TrendingDown className="h-4 w-4" /> {t.priceSimTitle}
+          {/* TAB 1: Browser Voice AI */}
+          {activeTab === "ai" && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="text-slate-400">{t.quickPresetsLabel}</span>
+                {QUICK_PRESETS[voiceRole].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    disabled={voiceBusy}
+                    onClick={() => {
+                      onChangeInput(preset.prompt);
+                      onRunVoice(preset.prompt);
+                    }}
+                    className="rounded-full border border-slate-700 bg-slate-800/80 px-2.5 py-0.5 text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <input
+                  value={voiceInput}
+                  onChange={(e) => onChangeInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !voiceBusy) {
+                      e.preventDefault();
+                      onRunVoice();
+                    }
+                  }}
+                  placeholder={t.promptPlaceholder}
+                  className="min-w-[220px] flex-1 rounded-xl border border-slate-700 bg-slate-950/80 px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleMic}
+                  className={`rounded-xl border px-3.5 py-2.5 text-sm font-semibold ${
+                    micActive
+                      ? "border-rose-500/50 bg-rose-500/20 text-rose-300"
+                      : "border-sky-500/40 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25"
+                  }`}
+                >
+                  {t.micBtn}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onRunVoice()}
+                  disabled={voiceBusy}
+                  className="flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                >
+                  <Mic className="h-4 w-4" />
+                  {voiceBusy ? t.runningVoice : t.runVoice}
+                </button>
+              </div>
+
+              <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+                <div className="max-h-36 space-y-2 overflow-y-auto text-xs">
+                  {transcript.map((item, idx) => (
+                    <div
+                      key={idx}
+                      className={
+                        item.speaker === "tool"
+                          ? "font-mono text-amber-300"
+                          : item.speaker === "caller"
+                          ? "text-sky-300"
+                          : "text-emerald-300"
+                      }
+                    >
+                      <span className="font-semibold uppercase">{item.speaker}:</span> {item.text}
+                    </div>
+                  ))}
+                  <div ref={transcriptEndRef} />
+                </div>
+                {transcript.length > 1 && (
+                  <div className="mt-2 flex justify-end border-t border-slate-800/80 pt-2">
+                    <button
+                      type="button"
+                      onClick={onClearTranscript}
+                      className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-200"
+                    >
+                      <Trash2 className="h-3 w-3" /> {t.clearLog}
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
-            <p className="text-xs text-slate-400">
-              {t.priceSimSub} (<code className="text-slate-300">P_min</code>).
-            </p>
-          </div>
-          <div className="mt-4">
-            <div className="mb-1 flex justify-between text-xs text-slate-300">
-              <span>{t.priceSimNow}</span>
-              <span className="font-semibold text-emerald-400">+{timeShiftMin} min</span>
-              <span>+90 min</span>
+          )}
+
+          {/* TAB 2: Twilio Phone & SMS */}
+          {activeTab === "twilio" && (
+            <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-4">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <PhoneOutgoing className="h-4 w-4 text-sky-300" />
+                <span className="text-xs font-medium text-sky-200">{t.callBarLabel}</span>
+                <input
+                  value={phoneNumber}
+                  onChange={(e) => onChangePhone(e.target.value)}
+                  placeholder="+998200127556"
+                  className="w-48 rounded-lg border border-sky-500/30 bg-slate-950/90 px-3 py-2 font-mono text-xs text-white focus:border-sky-400 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={callBusy || !phoneNumber.trim()}
+                  onClick={() => onCallPhone(phoneNumber.trim())}
+                  className="rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+                >
+                  {callBusy ? t.dialing : t.callNow}
+                </button>
+                <button
+                  type="button"
+                  disabled={smsBusy || !phoneNumber.trim()}
+                  onClick={() => onSendSms(phoneNumber.trim())}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50"
+                >
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  {smsBusy ? t.sendingSms : t.sendSmsPinBtn}
+                </button>
+              </div>
+              <p className="mt-2.5 text-xs text-slate-300">
+                <strong className="text-sky-300">{t.roles[voiceRole]}</strong> · {t.callRoleHint}
+              </p>
+              <p className="mt-1 text-[11px] text-slate-400">{t.trialHint}</p>
             </div>
-            <input
-              type="range"
-              min={0}
-              max={90}
-              step={5}
-              value={timeShiftMin}
-              onChange={(e) => onChangeTimeShift(Number(e.target.value))}
-              className="w-full accent-emerald-500"
-            />
-          </div>
+          )}
+
+          {/* TAB 3: Dynamic Pricing Simulator */}
+          {activeTab === "pricing" && (
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4">
+              <div className="mb-1 flex items-center gap-1.5 text-sm font-semibold text-emerald-400">
+                <TrendingDown className="h-4 w-4" /> {t.priceSimTitle}
+              </div>
+              <p className="text-xs text-slate-400">
+                {t.priceSimSub} (<code className="text-slate-300">P_min</code>).
+              </p>
+              <div className="mt-4">
+                <div className="mb-1.5 flex justify-between text-xs text-slate-300">
+                  <span>{t.priceSimNow}</span>
+                  <span className="font-semibold text-emerald-400">+{timeShiftMin} min</span>
+                  <span>+90 min</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={90}
+                  step={5}
+                  value={timeShiftMin}
+                  onChange={(e) => onChangeTimeShift(Number(e.target.value))}
+                  className="w-full accent-emerald-500"
+                />
+              </div>
+            </div>
+          )}
         </div>
-      </div>
+      )}
     </section>
   );
 }

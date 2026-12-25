@@ -3,6 +3,7 @@
 import {
   Bike,
   Database,
+  Globe,
   GraduationCap,
   Lock,
   ShieldCheck,
@@ -94,9 +95,10 @@ export function Navbar({
           <button
             type="button"
             onClick={onToggleLang}
-            className="rounded-full border border-slate-700 bg-slate-800 px-3 py-1 font-semibold text-slate-200 hover:bg-slate-700"
+            className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 font-semibold text-emerald-200 hover:bg-emerald-500/20"
           >
-            {lang === "en" ? "UZ" : "EN"}
+            <Globe className="h-3.5 w-3.5" />
+            {t.langSwitchLabel}
           </button>
         </div>
       </div>

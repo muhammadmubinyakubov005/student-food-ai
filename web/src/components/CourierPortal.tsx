@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { CheckCircle2, FileSignature, Lock, QrCode } from "lucide-react";
+import { CheckCircle2, FileSignature, Lock, MapPin, PackageCheck, QrCode } from "lucide-react";
 import { I18N, Lang } from "@/lib/i18n";
 import { CourierProfile, OrderItem } from "@/lib/types";
 import { isAccountUnlocked } from "@/lib/pricing";
@@ -22,6 +22,8 @@ interface CourierPortalProps {
   onFlagPinIssue: (order: OrderItem) => void;
 }
 
+type CourierView = "deliveries" | "map";
+
 export function CourierPortal({
   lang,
   courier,
@@ -37,6 +39,7 @@ export function CourierPortal({
   onFlagPinIssue,
 }: CourierPortalProps) {
   const t = I18N[lang];
+  const [view, setView] = useState<CourierView>("deliveries");
   const [pinInputs, setPinInputs] = useState<Record<string, string>>({});
   const unlocked = isAccountUnlocked(courier.suspendedUntil, courier.unpaidDebtUsd);
 
@@ -48,79 +51,116 @@ export function CourierPortal({
 
   return (
     <section className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
-        <div>
-          <h2 className="text-xl font-bold text-white">
-            {courier.name} · {t.courierRunnerSuffix}
-          </h2>
-          <p className="text-xs text-slate-400">
-            {courier.studentIdCode} · {t.tierLabel} {courier.trustTier} ({t.maxBatchLabel}{" "}
-            {courier.maxBatchSize}) · {t.earnedLabel} ${courier.totalEarningsUsd.toFixed(2)}
-          </p>
-          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-            {unlocked ? (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-emerald-400">
-                <CheckCircle2 className="h-3.5 w-3.5" />{" "}
-                {courier.agreementAccepted ? t.activeSigned : t.agreementPending}
+      {/* Main Runner Status Bar */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="text-xl font-bold text-white">
+              {courier.name} · {t.courierRunnerSuffix}
+            </h2>
+            <p className="text-xs text-slate-400">
+              {courier.studentIdCode} · {t.tierLabel} {courier.trustTier} ({t.maxBatchLabel}{" "}
+              {courier.maxBatchSize}) · {t.earnedLabel} ${courier.totalEarningsUsd.toFixed(2)}
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+              {unlocked ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-emerald-400">
+                  <CheckCircle2 className="h-3.5 w-3.5" />{" "}
+                  {courier.agreementAccepted ? t.activeSigned : t.agreementPending}
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2.5 py-0.5 text-rose-300">
+                  <Lock className="h-3.5 w-3.5" /> {t.lockedUntilPrefix}{" "}
+                  {courier.suspendedUntil ? courier.suspendedUntil.slice(0, 10) : "now"} ·{" "}
+                  {t.debtLabel} ${courier.unpaidDebtUsd.toFixed(2)}
+                </span>
+              )}
+              <span className="text-slate-400">
+                {t.rollingReserveLabel} ${courier.rollingReserveUsd.toFixed(2)}
               </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-2.5 py-0.5 text-rose-300">
-                <Lock className="h-3.5 w-3.5" /> {t.lockedUntilPrefix}{" "}
-                {courier.suspendedUntil ? courier.suspendedUntil.slice(0, 10) : "now"} ·{" "}
-                {t.debtLabel} ${courier.unpaidDebtUsd.toFixed(2)}
-              </span>
-            )}
-            <span className="text-slate-400">
-              {t.rollingReserveLabel} ${courier.rollingReserveUsd.toFixed(2)}
-            </span>
+            </div>
           </div>
-          <div className="mt-2 flex flex-wrap gap-2 text-xs">
+
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={onOpenPledge}
-              className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-emerald-300 hover:bg-emerald-500/20"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20"
             >
-              <FileSignature className="h-3.5 w-3.5" /> {t.digitalPledgeBtn}
+              <FileSignature className="h-4 w-4" /> {t.digitalPledgeBtn}
             </button>
             <button
               type="button"
-              onClick={onSimulateBreach}
-              className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-rose-300 hover:bg-rose-500/20"
+              onClick={onToggleOnline}
+              className={`rounded-xl px-5 py-2.5 text-xs font-semibold ${
+                courier.isOnline
+                  ? "bg-emerald-500 text-slate-950 hover:bg-emerald-400"
+                  : "border border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700"
+              }`}
             >
-              {t.testLockBtn}
-            </button>
-            <button
-              type="button"
-              onClick={onPayDebt}
-              className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-amber-300 hover:bg-amber-500/20"
-            >
-              {t.payDebtBtn}
-            </button>
-            <button
-              type="button"
-              onClick={onResetLock}
-              className="rounded-lg border border-slate-600 bg-slate-800 px-2.5 py-1 text-slate-300 hover:bg-slate-700"
-            >
-              {t.resetBtn}
+              {courier.isOnline ? t.onlineBtn : t.offlineBtn}
             </button>
           </div>
         </div>
+
+        {/* Separated Demo Safety Controls Strip */}
+        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-800 pt-3 text-xs">
+          <span className="text-slate-500">{t.courierTabs.demoToolsLabel}</span>
+          <button
+            type="button"
+            onClick={onSimulateBreach}
+            className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-rose-300 hover:bg-rose-500/20"
+          >
+            {t.testLockBtn}
+          </button>
+          <button
+            type="button"
+            onClick={onPayDebt}
+            className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-amber-300 hover:bg-amber-500/20"
+          >
+            {t.payDebtBtn}
+          </button>
+          <button
+            type="button"
+            onClick={onResetLock}
+            className="rounded-lg border border-slate-600 bg-slate-800 px-2.5 py-1 text-slate-300 hover:bg-slate-700"
+          >
+            {t.resetBtn}
+          </button>
+        </div>
+      </div>
+
+      {/* Focused Courier Sub-Tabs */}
+      <div className="flex flex-wrap gap-2">
         <button
           type="button"
-          onClick={onToggleOnline}
-          className={`rounded-xl px-5 py-2.5 text-sm font-semibold ${
-            courier.isOnline
-              ? "bg-emerald-500 text-slate-950 hover:bg-emerald-400"
-              : "border border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700"
+          onClick={() => setView("deliveries")}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition ${
+            view === "deliveries"
+              ? "bg-emerald-500 text-slate-950"
+              : "border border-slate-700 bg-slate-800/70 text-slate-300 hover:bg-slate-800"
           }`}
         >
-          {courier.isOnline ? t.onlineBtn : t.offlineBtn}
+          <PackageCheck className="h-3.5 w-3.5" />
+          {t.courierTabs.deliveries} ({orders.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setView("map")}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition ${
+            view === "map"
+              ? "bg-emerald-500 text-slate-950"
+              : "border border-slate-700 bg-slate-800/70 text-slate-300 hover:bg-slate-800"
+          }`}
+        >
+          <MapPin className="h-3.5 w-3.5" />
+          {t.courierTabs.routeMap}
         </button>
       </div>
 
-      <CampusLiveMap lang={lang} couriers={couriers} orders={orders} />
-
-      {orders.length === 0 ? (
+      {view === "map" ? (
+        <CampusLiveMap lang={lang} couriers={couriers} orders={orders} />
+      ) : orders.length === 0 ? (
         <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 text-center text-xs text-slate-400">
           {t.courierNoOrders}
         </div>

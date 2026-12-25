@@ -210,6 +210,26 @@ export interface UiStrings {
     allTimeLabel: string;
     noPayments: string;
   };
+  langSwitchLabel: string;
+  voicePanel: {
+    collapseBtn: string;
+    expandBtn: string;
+    tabBrowserAi: string;
+    tabTwilioPhone: string;
+    tabPriceSim: string;
+  };
+  studentTabs: {
+    meals: string;
+    orders: string;
+    map: string;
+    trackOnMap: string;
+    guideSteps: [string, string, string];
+  };
+  courierTabs: {
+    deliveries: string;
+    routeMap: string;
+    demoToolsLabel: string;
+  };
   map: {
     title: string;
     subtitle: string;
@@ -479,6 +499,30 @@ export const I18N: Record<Lang, UiStrings> = {
       ordersCountLabel: "orders",
       allTimeLabel: "All-time recovered:",
       noPayments: "No payment records yet.",
+    },
+    langSwitchLabel: "O'zbekcha",
+    voicePanel: {
+      collapseBtn: "Collapse",
+      expandBtn: "Expand",
+      tabBrowserAi: "Browser Voice AI",
+      tabTwilioPhone: "Twilio Phone & SMS",
+      tabPriceSim: "Price Simulator",
+    },
+    studentTabs: {
+      meals: "Surplus Meals",
+      orders: "My Orders",
+      map: "Live Map & Couriers",
+      trackOnMap: "Track on Map",
+      guideSteps: [
+        "1. Choose surplus meal",
+        "2. Reserve & get QR/PIN",
+        "3. Track runner on map",
+      ],
+    },
+    courierTabs: {
+      deliveries: "Active Deliveries",
+      routeMap: "Campus Route Map",
+      demoToolsLabel: "Demo Safety Controls:",
     },
     map: {
       title: "Live Campus Route Map & Active Couriers",
@@ -765,6 +809,30 @@ export const I18N: Record<Lang, UiStrings> = {
       ordersCountLabel: "ta buyurtma",
       allTimeLabel: "Jami qaytarilgan:",
       noPayments: "Hozircha to'lov yozuvlari yo'q.",
+    },
+    langSwitchLabel: "English",
+    voicePanel: {
+      collapseBtn: "Yig'ish",
+      expandBtn: "Ochish",
+      tabBrowserAi: "Brauzer Voice AI",
+      tabTwilioPhone: "Twilio Qo'ng'iroq / SMS",
+      tabPriceSim: "Narx Simulyatori",
+    },
+    studentTabs: {
+      meals: "Chegirmali Taomlar",
+      orders: "Buyurtmalarim",
+      map: "Jonli Xarita va Kuryerlar",
+      trackOnMap: "Xaritada ko'rish",
+      guideSteps: [
+        "1. Taomni tanlang",
+        "2. Band qiling — QR va PIN oling",
+        "3. Kuryerni xaritada kuzating",
+      ],
+    },
+    courierTabs: {
+      deliveries: "Faol Yetkazishlar",
+      routeMap: "Yo'l Xaritasi",
+      demoToolsLabel: "Demo xavfsizlik sinovi:",
     },
     map: {
       title: "Jonli Kampus Yo'l Xaritasi va Kuryerlar",
