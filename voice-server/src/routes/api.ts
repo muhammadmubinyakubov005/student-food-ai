@@ -227,6 +227,14 @@ export function createApiRouter(broadcastState: () => void): Router {
   router.post("/api/voice/simulate", async (req, res) => {
     const role = (req.body.role as VoiceRole) ?? "restaurant";
     const lang: VoiceLang = req.body.lang === "uz" ? "uz" : "en";
+    const currency: "UZS" | "USD" =
+      req.body.currency === "USD"
+        ? "USD"
+        : req.body.currency === "UZS"
+        ? "UZS"
+        : lang === "uz"
+        ? "UZS"
+        : "USD";
     const includeAudio = req.body.includeAudio !== false;
     const prompt = String(req.body.prompt ?? "").trim();
     if (!prompt) {
@@ -237,6 +245,7 @@ export function createApiRouter(broadcastState: () => void): Router {
     const result = await runVoiceTurn({
       role,
       lang,
+      currency,
       userPrompt: prompt,
       previousInteractionId: req.body.previousInteractionId,
     });

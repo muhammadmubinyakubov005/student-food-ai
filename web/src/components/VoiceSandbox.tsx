@@ -6,15 +6,15 @@ import {
   ChevronUp,
   MessageSquare,
   Mic,
-  PhoneCall,
   PhoneOutgoing,
+  Send,
   Square,
   Trash2,
   TrendingDown,
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { I18N, Lang } from "@/lib/i18n";
+import { Lang } from "@/lib/i18n";
 import { VoiceRole, VoiceTranscriptEntry } from "@/lib/types";
 
 interface VoiceSandboxProps {
@@ -28,13 +28,13 @@ interface VoiceSandboxProps {
   smsBusy: boolean;
   audioEnabled: boolean;
   speaking: boolean;
-  voiceEngineLabel: string;
-  wsConnected: boolean;
+  voiceEngineLabel?: string;
+  wsConnected?: boolean;
   transcript: VoiceTranscriptEntry[];
   timeShiftMin: number;
   phoneNumber: string;
   onChangePhone: (phone: string) => void;
-  onChangeRole: (role: VoiceRole) => void;
+  onChangeRole?: (role: VoiceRole) => void;
   onChangeInput: (val: string) => void;
   onRunVoice: (overridePrompt?: string) => void;
   onCallPhone: (phone: string) => void;
@@ -57,9 +57,6 @@ interface SpeechRecognitionLike {
 }
 
 type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
-type SandboxTab = "ai" | "twilio" | "pricing";
-
-const ROLE_OPTIONS: VoiceRole[] = ["restaurant", "student", "courier", "safety_check"];
 
 const QUICK_PRESETS: Record<Lang, Record<VoiceRole, Array<{ label: string; prompt: string }>>> = {
   en: {
@@ -75,7 +72,7 @@ const QUICK_PRESETS: Record<Lang, Record<VoiceRole, Array<{ label: string; promp
     ],
     student: [
       {
-        label: "Hot halal < $3",
+        label: "Hot halal under $3",
         prompt: "What hot halal meal is available under $3?",
       },
       {
@@ -95,24 +92,24 @@ const QUICK_PRESETS: Record<Lang, Record<VoiceRole, Array<{ label: string; promp
     ],
     safety_check: [
       {
-        label: "Missing PIN SF-101",
+        label: "Missing PIN",
         prompt: "Buyer is not opening door or giving PIN for SF-101.",
       },
       {
-        label: "15m delay check",
-        prompt: "Courier is delayed 15 minutes on SF-101, run a safety check.",
+        label: "15m delay",
+        prompt: "Courier is delayed 15 minutes on SF-101.",
       },
     ],
   },
   uz: {
     restaurant: [
       {
-        label: "10 ta palov (50 daq)",
+        label: "10 ta palov",
         prompt: "Bizda 10 porsiya issiq Samarqand palovi qoldi, halol, 50 daqiqada yopilamiz.",
       },
       {
-        label: "6 ta pishiriq quti",
-        prompt: "6 ta pishiriq qutisi qoldi, 40 daqiqada yopilamiz, asl narxi 5 dollar.",
+        label: "6 ta pishiriq",
+        prompt: "6 ta pishiriq qutisi qoldi, 40 daqiqada yopilamiz, asl narxi 60 000 so'm.",
       },
     ],
     student: [
@@ -127,22 +124,22 @@ const QUICK_PRESETS: Record<Lang, Record<VoiceRole, Array<{ label: string; promp
     ],
     courier: [
       {
-        label: "SF-101 ni qabul qil",
+        label: "SF-101 ni olish",
         prompt: "3-yotoqxona uchun SF-101 buyurtmasini qabul qilaman.",
       },
       {
-        label: "PIN 4829 tekshir",
+        label: "PIN 4829",
         prompt: "SF-101 uchun 4829 PIN kodini tasdiqlang.",
       },
     ],
     safety_check: [
       {
         label: "PIN bermayapti",
-        prompt: "SF-101 buyurtmasida xaridor eshikni ochmayapti va PIN bermayapti.",
+        prompt: "SF-101 buyurtmasida xaridor PIN bermayapti.",
       },
       {
-        label: "15 daqiqa kechikish",
-        prompt: "SF-101 yetkazish 15 daqiqaga kechikyapti, xavfsizlik tekshiruvini boshlang.",
+        label: "Kechikish",
+        prompt: "SF-101 yetkazish kechikyapti.",
       },
     ],
   },
@@ -152,20 +149,17 @@ export function VoiceSandbox({
   lang,
   voiceRole,
   lockedRole,
-  showPriceSim = true,
+  showPriceSim = false,
   voiceInput,
   voiceBusy,
   callBusy,
   smsBusy,
   audioEnabled,
   speaking,
-  voiceEngineLabel,
-  wsConnected,
   transcript,
   timeShiftMin,
   phoneNumber,
   onChangePhone,
-  onChangeRole,
   onChangeInput,
   onRunVoice,
   onCallPhone,
@@ -176,17 +170,20 @@ export function VoiceSandbox({
   onChangeTimeShift,
   onNotify,
 }: VoiceSandboxProps) {
-  const t = I18N[lang];
   const [expanded, setExpanded] = useState(false);
-  const [activeTab, setActiveTab] = useState<SandboxTab>("ai");
+  const [showPhone, setShowPhone] = useState(false);
+  const [showSim, setShowSim] = useState(false);
   const [micActive, setMicActive] = useState(false);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
 
+  const activeRole = lockedRole ?? voiceRole;
+  const chatMessages = transcript.filter((item) => item.speaker !== "tool");
+
   useEffect(() => {
-    if (expanded && activeTab === "ai") {
+    if (expanded) {
       transcriptEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
     }
-  }, [transcript, expanded, activeTab]);
+  }, [chatMessages.length, expanded]);
 
   const handleMic = () => {
     const win = window as unknown as {
@@ -197,8 +194,8 @@ export function VoiceSandbox({
     if (!SR) {
       onNotify(
         lang === "uz"
-          ? "Mikrofon Chrome/Edge brauzerida ishlaydi — yoki matn yozing."
-          : "Microphone speech recognition works in Chrome/Edge — or type your command."
+          ? "Mikrofon Chrome/Edge da ishlaydi — yoki matn yozing."
+          : "Microphone works in Chrome/Edge — or type your message."
       );
       return;
     }
@@ -211,288 +208,254 @@ export function VoiceSandbox({
         const spoken = ev.results[0]?.[0]?.transcript ?? "";
         if (spoken) {
           onChangeInput(spoken);
-          onNotify(`Heard: "${spoken}"`);
+          onRunVoice(spoken);
         }
       };
       rec.start();
-      onNotify(lang === "uz" ? "Tinglayapman... gapiring!" : "Listening... speak your command now!");
+      onNotify(lang === "uz" ? "Tinglayapman, gapiring..." : "Listening...");
     } catch {
       setMicActive(false);
     }
   };
 
-  const activeRole = lockedRole ?? voiceRole;
-  const tabItems: Array<{ id: SandboxTab; label: string; icon: typeof Mic }> = [
-    { id: "ai", label: t.voicePanel.tabBrowserAi, icon: Mic },
-    { id: "twilio", label: t.voicePanel.tabTwilioPhone, icon: PhoneOutgoing },
-    ...(showPriceSim
-      ? [{ id: "pricing" as SandboxTab, label: t.voicePanel.tabPriceSim, icon: TrendingDown }]
-      : []),
-  ];
-
   return (
-    <section className="mb-6 rounded-2xl border border-emerald-500/30 bg-gradient-to-br from-slate-900 to-emerald-950/25 p-4 sm:p-5">
-      {/* Compact Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-400">
-            <PhoneCall className="h-5 w-5" />
+    <section className="mb-5 rounded-2xl border border-emerald-500/25 bg-slate-900/80 p-3.5 sm:p-4">
+      {/* Minimal 1-row Header */}
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">
+            <Mic className="h-4 w-4" />
           </div>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-sm font-semibold text-white sm:text-base">{t.voiceTitle}</h2>
-              <span
-                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                  wsConnected
-                    ? "bg-emerald-500/20 text-emerald-300"
-                    : "bg-slate-800 text-slate-400"
-                }`}
-              >
-                {wsConnected ? t.liveSyncOn : t.restMode}
+          <div className="min-w-0">
+            <h2 className="truncate text-sm font-semibold text-white">
+              <span>{lang === "uz" ? "Ovozli Yordamchi" : "Voice Assistant"}</span>
+            </h2>
+            <p className="truncate text-[11px] text-slate-400">
+              <span>
+                {lang === "uz" ? "Savol bering yoki gapiring" : "Ask a question or speak"}
               </span>
-              <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[10px] font-semibold text-sky-300">
-                {voiceEngineLabel}
-              </span>
-            </div>
-            <p className="text-xs text-slate-400">{t.voiceSub}</p>
+            </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {speaking && (
-            <button
-              type="button"
-              onClick={onStopAudio}
-              className="inline-flex items-center gap-1 rounded-lg border border-amber-500/50 bg-amber-500/20 px-2.5 py-1 text-xs font-semibold text-amber-300 hover:bg-amber-500/30"
-            >
-              <Square className="h-3 w-3 fill-amber-300" />
-              {lang === "uz" ? "To'xtatish" : "Stop"}
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={onToggleAudio}
-            title="Toggle spoken AI audio"
-            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium ${
-              audioEnabled
-                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                : "border-slate-700 bg-slate-800 text-slate-400"
-            }`}
-          >
-            {audioEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-            {audioEnabled ? t.audioOn : t.muted}
-          </button>
-          <button
-            type="button"
-            onClick={() => setExpanded((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700"
-          >
-            {expanded ? (
-              <>
-                <ChevronUp className="h-3.5 w-3.5" /> {t.voicePanel.collapseBtn}
-              </>
-            ) : (
-              <>
-                <ChevronDown className="h-3.5 w-3.5" /> {t.voicePanel.expandBtn}
-              </>
-            )}
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+        >
+          <span>
+            {expanded
+              ? lang === "uz"
+                ? "Yopish"
+                : "Hide"
+              : lang === "uz"
+              ? "Ochish"
+              : "Open"}
+          </span>
+          {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+        </button>
       </div>
 
+      {/* Simple Chat Body */}
       {expanded && (
-        <div className="mt-4 space-y-4">
-          {/* Clean 3-tab Switcher */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-3">
-            <div className="flex flex-wrap gap-1.5">
-              {tabItems.map(({ id, label, icon: Icon }) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setActiveTab(id)}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition ${
-                    activeTab === id
-                      ? "bg-emerald-500 text-slate-950"
-                      : "bg-slate-800/80 text-slate-300 hover:bg-slate-700"
+        <div className="mt-3.5 space-y-3 border-t border-slate-800 pt-3.5">
+          {/* Clean Chat Bubbles */}
+          <div className="max-h-48 space-y-2 overflow-y-auto rounded-xl bg-slate-950/60 p-3">
+            {chatMessages.map((item, idx) => (
+              <div
+                key={idx}
+                className={`flex ${item.speaker === "caller" ? "justify-end" : "justify-start"}`}
+              >
+                <div
+                  className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed ${
+                    item.speaker === "caller"
+                      ? "rounded-br-sm bg-emerald-500 text-slate-950 font-medium"
+                      : "rounded-bl-sm bg-slate-800 text-slate-100"
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5" />
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            {activeTab !== "pricing" && !lockedRole && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                {ROLE_OPTIONS.map((r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    onClick={() => onChangeRole(r)}
-                    className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
-                      activeRole === r
-                        ? "border border-sky-400/50 bg-sky-500/20 text-sky-200"
-                        : "bg-slate-950/60 text-slate-400 hover:text-slate-200"
-                    }`}
-                  >
-                    {t.roles[r]}
-                  </button>
-                ))}
+                  {item.text}
+                </div>
               </div>
-            )}
+            ))}
+            <div ref={transcriptEndRef} />
           </div>
 
-          {/* TAB 1: Browser Voice AI */}
-          {activeTab === "ai" && (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <span className="text-slate-400">{t.quickPresetsLabel}</span>
-                {QUICK_PRESETS[lang][activeRole].map((preset) => (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    disabled={voiceBusy}
-                    onClick={() => {
-                      onChangeInput(preset.prompt);
-                      onRunVoice(preset.prompt);
-                    }}
-                    className="rounded-full border border-slate-700 bg-slate-800/80 px-2.5 py-0.5 text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50"
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
+          {/* 2 Quick Suggestion Chips */}
+          <div className="flex flex-wrap gap-1.5 text-[11px]">
+            {QUICK_PRESETS[lang][activeRole].map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                disabled={voiceBusy}
+                onClick={() => {
+                  onChangeInput(preset.prompt);
+                  onRunVoice(preset.prompt);
+                }}
+                className="rounded-full border border-slate-700 bg-slate-800/80 px-3 py-1 text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-50"
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
 
-              <div className="flex flex-wrap gap-2">
-                <input
-                  value={voiceInput}
-                  onChange={(e) => onChangeInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !voiceBusy) {
-                      e.preventDefault();
-                      onRunVoice();
-                    }
-                  }}
-                  placeholder={t.promptPlaceholder}
-                  className="min-w-[220px] flex-1 rounded-xl border border-slate-700 bg-slate-950/80 px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={handleMic}
-                  className={`rounded-xl border px-3.5 py-2.5 text-sm font-semibold ${
-                    micActive
-                      ? "border-rose-500/50 bg-rose-500/20 text-rose-300"
-                      : "border-sky-500/40 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25"
-                  }`}
-                >
-                  {t.micBtn}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onRunVoice()}
-                  disabled={voiceBusy}
-                  className="flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
-                >
-                  <Mic className="h-4 w-4" />
-                  {voiceBusy ? t.runningVoice : t.runVoice}
-                </button>
-              </div>
+          {/* Single Compact Input Bar */}
+          <div className="flex items-center gap-2">
+            <input
+              value={voiceInput}
+              onChange={(e) => onChangeInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !voiceBusy) {
+                  e.preventDefault();
+                  onRunVoice();
+                }
+              }}
+              placeholder={
+                lang === "uz" ? "Savol yozing..." : "Type a message..."
+              }
+              className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={handleMic}
+              aria-label="Microphone"
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${
+                micActive
+                  ? "border-rose-500/60 bg-rose-500/20 text-rose-300"
+                  : "border-sky-500/40 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25"
+              }`}
+            >
+              <Mic className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onRunVoice()}
+              disabled={voiceBusy}
+              aria-label="Send"
+              className="flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">
+                {voiceBusy ? "..." : lang === "uz" ? "Yuborish" : "Send"}
+              </span>
+            </button>
+          </div>
 
-              <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
-                <div className="max-h-36 space-y-2 overflow-y-auto text-xs">
-                  {transcript.map((item, idx) => (
-                    <div
-                      key={idx}
-                      className={
-                        item.speaker === "tool"
-                          ? "font-mono text-amber-300"
-                          : item.speaker === "caller"
-                          ? "text-sky-300"
-                          : "text-emerald-300"
-                      }
-                    >
-                      <span className="font-semibold uppercase">{item.speaker}:</span> {item.text}
-                    </div>
-                  ))}
-                  <div ref={transcriptEndRef} />
-                </div>
-                {transcript.length > 1 && (
-                  <div className="mt-2 flex justify-end border-t border-slate-800/80 pt-2">
-                    <button
-                      type="button"
-                      onClick={onClearTranscript}
-                      className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-200"
-                    >
-                      <Trash2 className="h-3 w-3" /> {t.clearLog}
-                    </button>
-                  </div>
+          {/* Subtle Bottom Controls Row */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={onToggleAudio}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 hover:bg-slate-800 hover:text-slate-200"
+              >
+                {audioEnabled ? (
+                  <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
+                ) : (
+                  <VolumeX className="h-3.5 w-3.5 text-slate-500" />
                 )}
-              </div>
+                <span>
+                  {audioEnabled
+                    ? lang === "uz"
+                      ? "Ovoz"
+                      : "Audio"
+                    : lang === "uz"
+                    ? "Ovozsiz"
+                    : "Muted"}
+                </span>
+              </button>
+              {speaking && (
+                <button
+                  type="button"
+                  onClick={onStopAudio}
+                  className="inline-flex items-center gap-1 rounded-lg bg-amber-500/15 px-2 py-1 text-amber-300"
+                >
+                  <Square className="h-3 w-3 fill-amber-300" />
+                  <span>{lang === "uz" ? "To'xtatish" : "Stop"}</span>
+                </button>
+              )}
+              {chatMessages.length > 1 && (
+                <button
+                  type="button"
+                  onClick={onClearTranscript}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 hover:bg-slate-800 hover:text-slate-200"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  <span>{lang === "uz" ? "Tozalash" : "Clear"}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowPhone((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-sky-300 hover:bg-slate-800"
+              >
+                <PhoneOutgoing className="h-3 w-3" />
+                <span>{lang === "uz" ? "Telefon orqali" : "Phone call"}</span>
+              </button>
+              {showPriceSim && (
+                <button
+                  type="button"
+                  onClick={() => setShowSim((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-emerald-300 hover:bg-slate-800"
+                >
+                  <TrendingDown className="h-3 w-3" />
+                  <span>{lang === "uz" ? "Narx taymeri" : "Price timer"}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Collapsible Phone / SMS */}
+          {showPhone && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <input
+                value={phoneNumber}
+                onChange={(e) => onChangePhone(e.target.value)}
+                placeholder="+998901234567"
+                className="min-w-[160px] flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-white focus:border-sky-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={callBusy || !phoneNumber.trim()}
+                onClick={() => onCallPhone(phoneNumber.trim())}
+                className="rounded-lg bg-sky-500 px-3.5 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+              >
+                {callBusy
+                  ? "..."
+                  : lang === "uz"
+                  ? "Qo'ng'iroq"
+                  : "Call"}
+              </button>
+              <button
+                type="button"
+                disabled={smsBusy || !phoneNumber.trim()}
+                onClick={() => onSendSms(phoneNumber.trim())}
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50"
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                <span>{smsBusy ? "..." : "SMS PIN"}</span>
+              </button>
             </div>
           )}
 
-          {/* TAB 2: Twilio Phone & SMS */}
-          {activeTab === "twilio" && (
-            <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-4">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <PhoneOutgoing className="h-4 w-4 text-sky-300" />
-                <span className="text-xs font-medium text-sky-200">{t.callBarLabel}</span>
-                <input
-                  value={phoneNumber}
-                  onChange={(e) => onChangePhone(e.target.value)}
-                  placeholder="+998200127556"
-                  className="w-48 rounded-lg border border-sky-500/30 bg-slate-950/90 px-3 py-2 font-mono text-xs text-white focus:border-sky-400 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  disabled={callBusy || !phoneNumber.trim()}
-                  onClick={() => onCallPhone(phoneNumber.trim())}
-                  className="rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
-                >
-                  {callBusy ? t.dialing : t.callNow}
-                </button>
-                <button
-                  type="button"
-                  disabled={smsBusy || !phoneNumber.trim()}
-                  onClick={() => onSendSms(phoneNumber.trim())}
-                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50"
-                >
-                  <MessageSquare className="h-3.5 w-3.5" />
-                  {smsBusy ? t.sendingSms : t.sendSmsPinBtn}
-                </button>
+          {/* Optional Merchant Price Simulator */}
+          {showPriceSim && showSim && (
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+              <div className="mb-1.5 flex justify-between text-xs text-slate-300">
+                <span>{lang === "uz" ? "Vaqt simulyatsiyasi" : "Time simulation"}</span>
+                <span className="font-semibold text-emerald-400">+{timeShiftMin} min</span>
               </div>
-              <p className="mt-2.5 text-xs text-slate-300">
-                <strong className="text-sky-300">{t.roles[voiceRole]}</strong> · {t.callRoleHint}
-              </p>
-              <p className="mt-1 text-[11px] text-slate-400">{t.trialHint}</p>
-            </div>
-          )}
-
-          {/* TAB 3: Dynamic Pricing Simulator */}
-          {activeTab === "pricing" && (
-            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4">
-              <div className="mb-1 flex items-center gap-1.5 text-sm font-semibold text-emerald-400">
-                <TrendingDown className="h-4 w-4" /> {t.priceSimTitle}
-              </div>
-              <p className="text-xs text-slate-400">
-                {t.priceSimSub} (<code className="text-slate-300">P_min</code>).
-              </p>
-              <div className="mt-4">
-                <div className="mb-1.5 flex justify-between text-xs text-slate-300">
-                  <span>{t.priceSimNow}</span>
-                  <span className="font-semibold text-emerald-400">+{timeShiftMin} min</span>
-                  <span>+90 min</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={90}
-                  step={5}
-                  value={timeShiftMin}
-                  onChange={(e) => onChangeTimeShift(Number(e.target.value))}
-                  className="w-full accent-emerald-500"
-                />
-              </div>
+              <input
+                type="range"
+                min={0}
+                max={90}
+                step={5}
+                value={timeShiftMin}
+                onChange={(e) => onChangeTimeShift(Number(e.target.value))}
+                className="w-full accent-emerald-500"
+              />
             </div>
           )}
         </div>

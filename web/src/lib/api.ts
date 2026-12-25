@@ -389,13 +389,14 @@ export async function resetRemoteDemo(): Promise<ApiResult<{ ok: boolean; state?
 export async function simulateVoiceTurn(
   role: VoiceRole,
   prompt: string,
-  lang: "en" | "uz" = "en"
+  lang: "en" | "uz" = "en",
+  currency: "UZS" | "USD" = lang === "uz" ? "UZS" : "USD"
 ): Promise<SimulateVoiceResponse | null> {
   const res = await fetchJson<SimulateVoiceResponse>(
     "/api/voice/simulate",
     {
       method: "POST",
-      body: JSON.stringify({ role, prompt, lang, includeAudio: true }),
+      body: JSON.stringify({ role, prompt, lang, currency, includeAudio: true }),
     },
     26000
   );

@@ -1,13 +1,11 @@
 "use client";
 
 import { FormEvent, useState } from "react";
-import { Banknote, Bike, Globe, GraduationCap, ShieldCheck, Store, Utensils } from "lucide-react";
+import { Banknote, Bike, Globe, Mic, ShieldCheck, Utensils } from "lucide-react";
 import { CurrencyCode } from "@/lib/currency";
 import { Lang } from "@/lib/i18n";
 import { getSupabaseBrowser } from "@/lib/supabase";
 import { AuthUserProfile } from "@/lib/types";
-
-type PublicRole = "student" | "restaurant" | "courier";
 
 interface AuthEntryScreenProps {
   lang: Lang;
@@ -18,44 +16,6 @@ interface AuthEntryScreenProps {
   onAuthenticated: (user: AuthUserProfile) => void;
   onNotify: (msg: string) => void;
 }
-
-const ROLE_CARDS: Array<{
-  id: PublicRole;
-  icon: typeof GraduationCap;
-  titleUz: string;
-  titleEn: string;
-  descUz: string;
-  descEn: string;
-  accent: string;
-}> = [
-  {
-    id: "student",
-    icon: GraduationCap,
-    titleUz: "Talaba",
-    titleEn: "Student",
-    descUz: "Arzon kechki taomlar, QR/PIN va jonli xarita",
-    descEn: "Affordable evening meals, QR/PIN & live map",
-    accent: "text-emerald-300 bg-emerald-500/15 border-emerald-500/40",
-  },
-  {
-    id: "restaurant",
-    icon: Store,
-    titleUz: "Restoran",
-    titleEn: "Restaurant",
-    descUz: "Qolgan taomlarni 20 soniyada joylash",
-    descEn: "List surplus meals in 20 seconds via Voice AI",
-    accent: "text-amber-300 bg-amber-500/15 border-amber-500/40",
-  },
-  {
-    id: "courier",
-    icon: Bike,
-    titleUz: "Talaba Kuryer",
-    titleEn: "Student Courier",
-    descUz: "Darsdan qaytishda yetkazib daromad toping",
-    descEn: "Deliver on your walk home and earn",
-    accent: "text-sky-300 bg-sky-500/15 border-sky-500/40",
-  },
-];
 
 function translateAuthError(raw: string, lang: Lang): string {
   const lower = raw.toLowerCase();
@@ -86,13 +46,55 @@ export function AuthEntryScreen({
   onAuthenticated,
   onNotify,
 }: AuthEntryScreenProps) {
-  const [selectedRole, setSelectedRole] = useState<PublicRole>("student");
   const [mode, setMode] = useState<"login" | "signup">("login");
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const perks =
+    lang === "uz"
+      ? [
+          {
+            icon: Utensils,
+            color: "text-emerald-300 bg-emerald-500/15",
+            title: "50–70% arzon kechki taomlar",
+            desc: "Universitet atrofidagi yangi, issiq va halol taomlar",
+          },
+          {
+            icon: Bike,
+            color: "text-sky-300 bg-sky-500/15",
+            title: "Yo'l-yo'lakay kuryerlik",
+            desc: "Talaba sifatida o'zingiz ham buyurtma yetkazib daromad toping",
+          },
+          {
+            icon: Mic,
+            color: "text-amber-300 bg-amber-500/15",
+            title: "Ovozli AI yordamchi",
+            desc: "Gapirib taom toping, buyurtma bering va xaritada kuzating",
+          },
+        ]
+      : [
+          {
+            icon: Utensils,
+            color: "text-emerald-300 bg-emerald-500/15",
+            title: "50–70% off evening meals",
+            desc: "Fresh, hot halal surplus meals right around campus",
+          },
+          {
+            icon: Bike,
+            color: "text-sky-300 bg-sky-500/15",
+            title: "Earn as a Student Runner",
+            desc: "Switch to courier mode anytime on your walk home",
+          },
+          {
+            icon: Mic,
+            color: "text-amber-300 bg-amber-500/15",
+            title: "Simple Voice AI Assistant",
+            desc: "Speak or chat to find meals and track deliveries live",
+          },
+        ];
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -127,7 +129,7 @@ export function AuthEntryScreen({
           onAuthenticated({
             id: data.user.id,
             email: data.user.email ?? email.trim(),
-            fullName: String(data.user.user_metadata?.full_name ?? data.user.email ?? "User"),
+            fullName: String(data.user.user_metadata?.full_name ?? data.user.email ?? "Talaba"),
             role: safeRole,
             source: "supabase",
           });
@@ -145,7 +147,7 @@ export function AuthEntryScreen({
           options: {
             data: {
               full_name: cleanName,
-              role: selectedRole,
+              role: "student",
             },
           },
         });
@@ -159,13 +161,13 @@ export function AuthEntryScreen({
               id: data.user.id,
               email: data.user.email ?? email.trim(),
               fullName: cleanName,
-              role: selectedRole,
+              role: "student",
               source: "supabase",
             });
             onNotify(
               lang === "uz"
-                ? "Akkaunt yaratildi va kabinetingiz ochildi!"
-                : "Account created successfully!"
+                ? "Akkaunt yaratildi va Talaba kabinetingiz ochildi!"
+                : "Student account created!"
             );
           } else {
             onNotify(
@@ -188,7 +190,7 @@ export function AuthEntryScreen({
       <div className="pointer-events-none absolute bottom-0 right-0 h-80 w-80 rounded-full bg-sky-500/10 blur-3xl" />
 
       <div className="relative mx-auto max-w-4xl">
-        {/* Top bar */}
+        {/* Top Bar */}
         <div className="mb-8 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-400 to-teal-500 text-slate-950 shadow-lg shadow-emerald-500/20">
@@ -198,8 +200,8 @@ export function AuthEntryScreen({
               <div className="text-lg font-bold tracking-tight text-white">Student Food AI</div>
               <div className="text-[11px] text-emerald-300">
                 {lang === "uz"
-                  ? "Talabalar uchun aqlli oziq-ovqat ekotizimi"
-                  : "Smart Campus Surplus Food Ecosystem"}
+                  ? "Talabalar uchun arzon ovqat va kuryerlik ilovasi"
+                  : "Affordable Campus Food & Student Runner App"}
               </div>
             </div>
           </div>
@@ -229,63 +231,45 @@ export function AuthEntryScreen({
           </div>
         </div>
 
-        {/* Hero + Auth Grid */}
-        <div className="grid items-start gap-6 lg:grid-cols-12">
-          {/* Left: Clean Role Picker */}
-          <div className="space-y-4 lg:col-span-6">
+        {/* Clean Student Hero + Auth Card */}
+        <div className="grid items-center gap-8 lg:grid-cols-12">
+          <div className="space-y-5 lg:col-span-6">
             <div>
-              <h1 className="text-2xl font-bold leading-tight text-white sm:text-3xl">
+              <h1 className="text-3xl font-bold leading-tight text-white sm:text-4xl">
                 {lang === "uz"
-                  ? "Kim sifatida kirmoqchisiz?"
-                  : "Choose how you want to continue"}
+                  ? "Talabalar uchun arzon va issiq taomlar"
+                  : "Affordable hot meals built for students"}
               </h1>
-              <p className="mt-2 text-sm text-slate-400">
+              <p className="mt-2.5 text-sm text-slate-400">
                 {lang === "uz"
-                  ? "Har bir foydalanuvchi faqat o'ziga tegishli shaxsiy kabinetni ko'radi."
-                  : "Every user sees strictly their own personal cabinet after signing in."}
+                  ? "Bitta talaba akkaunti bilan ham chegirmali taom buyurtma qiling, ham bo'sh vaqtingizda kuryerlik qilib daromad toping."
+                  : "Order discounted campus meals and earn extra income delivering — all from one student account."}
               </p>
             </div>
 
-            <div className="space-y-2.5">
-              {ROLE_CARDS.map((card) => {
-                const Icon = card.icon;
-                const active = selectedRole === card.id;
+            <div className="space-y-3">
+              {perks.map((p) => {
+                const Icon = p.icon;
                 return (
-                  <button
-                    key={card.id}
-                    type="button"
-                    onClick={() => setSelectedRole(card.id)}
-                    className={`flex w-full items-center gap-3.5 rounded-2xl border p-4 text-left transition ${
-                      active
-                        ? "border-emerald-400/60 bg-slate-900/95 shadow-lg shadow-emerald-500/10"
-                        : "border-slate-800 bg-slate-900/50 hover:border-slate-700"
-                    }`}
+                  <div
+                    key={p.title}
+                    className="flex items-start gap-3 rounded-2xl border border-slate-800/80 bg-slate-900/50 p-3.5"
                   >
                     <div
-                      className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border ${card.accent}`}
+                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${p.color}`}
                     >
                       <Icon className="h-5 w-5" />
                     </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="text-sm font-bold text-white">
-                        {lang === "uz" ? card.titleUz : card.titleEn}
-                      </div>
-                      <div className="text-xs text-slate-400">
-                        {lang === "uz" ? card.descUz : card.descEn}
-                      </div>
+                    <div>
+                      <div className="text-sm font-semibold text-white">{p.title}</div>
+                      <div className="text-xs text-slate-400">{p.desc}</div>
                     </div>
-                    <div
-                      className={`h-4 w-4 shrink-0 rounded-full border-2 ${
-                        active ? "border-emerald-400 bg-emerald-400" : "border-slate-600"
-                      }`}
-                    />
-                  </button>
+                  </div>
                 );
               })}
             </div>
           </div>
 
-          {/* Right: Real Auth Form */}
           <div className="rounded-3xl border border-slate-800 bg-slate-900/85 p-6 shadow-2xl backdrop-blur lg:col-span-6">
             <div className="mb-5 flex gap-2 rounded-xl bg-slate-950 p-1 text-xs">
               <button
@@ -314,7 +298,7 @@ export function AuthEntryScreen({
                     : "text-slate-400 hover:text-slate-200"
                 }`}
               >
-                {lang === "uz" ? "Ro'yxatdan o'tish" : "Create Account"}
+                {lang === "uz" ? "Ro'yxatdan o'tish" : "Sign Up"}
               </button>
             </div>
 
@@ -322,7 +306,7 @@ export function AuthEntryScreen({
               {mode === "signup" && (
                 <div>
                   <label className="mb-1 block font-medium text-slate-300">
-                    {lang === "uz" ? "To'liq ism-familiya" : "Full Name"}
+                    {lang === "uz" ? "Ism-familiya" : "Full Name"}
                   </label>
                   <input
                     required
@@ -382,11 +366,11 @@ export function AuthEntryScreen({
                     : "Please wait..."
                   : mode === "login"
                   ? lang === "uz"
-                    ? "Shaxsiy kabinetga kirish"
-                    : "Sign In to Cabinet"
+                    ? "Talaba kabinetiga kirish"
+                    : "Sign In as Student"
                   : lang === "uz"
-                  ? "Akkaunt yaratish"
-                  : "Create Account"}
+                  ? "Talaba akkaunti yaratish"
+                  : "Create Student Account"}
               </button>
             </form>
 
@@ -394,8 +378,8 @@ export function AuthEntryScreen({
               <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" />
               <span>
                 {lang === "uz"
-                  ? "Shaxsiy ma'lumotlar va to'lovlar Supabase Auth orqali himoyalangan."
-                  : "Your account and orders are secured with Supabase Auth."}
+                  ? "Ma'lumotlaringiz Supabase Auth orqali himoyalangan."
+                  : "Protected with Supabase Auth."}
               </span>
             </div>
           </div>

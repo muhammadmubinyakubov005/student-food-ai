@@ -1,11 +1,11 @@
 "use client";
 
-import { ShieldCheck } from "lucide-react";
+import { useState } from "react";
+import { Bike, ShieldCheck, Store, Utensils } from "lucide-react";
 import { AuthEntryScreen } from "@/components/AuthEntryScreen";
 import { CourierPledgeModal } from "@/components/CourierPledgeModal";
 import { CourierPortal } from "@/components/CourierPortal";
 import { Navbar } from "@/components/Navbar";
-import { RestaurantPortal } from "@/components/RestaurantPortal";
 import { StudentMarketplace } from "@/components/StudentMarketplace";
 import { StudentVerifyModal } from "@/components/StudentVerifyModal";
 import { VoiceSandbox } from "@/components/VoiceSandbox";
@@ -13,6 +13,7 @@ import { DEFAULT_PROMPTS, useMarketplaceState } from "@/hooks/useMarketplaceStat
 
 export default function StudentFoodAIApp() {
   const s = useMarketplaceState();
+  const [studentMode, setStudentMode] = useState<"eat" | "deliver">("eat");
 
   if (s.authLoading) {
     return (
@@ -40,6 +41,39 @@ export default function StudentFoodAIApp() {
           onNotify={s.showToast}
         />
       </>
+    );
+  }
+
+  if (s.authUser.role === "restaurant") {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-950 px-4 text-slate-100">
+        <div className="w-full max-w-sm rounded-3xl border border-slate-800 bg-slate-900 p-6 text-center shadow-2xl">
+          <Store className="mx-auto mb-3 h-10 w-10 text-amber-300" />
+          <h2 className="text-lg font-bold text-white">
+            {s.lang === "uz" ? "Hamkor Restoran akkaunti" : "Partner Restaurant Account"}
+          </h2>
+          <p className="mt-2 text-xs text-slate-400">
+            {s.lang === "uz"
+              ? "Restoran va choyxonalar uchun boshqaruv paneli alohida sahifada joylashgan."
+              : "The merchant portal is hosted on its own dedicated route."}
+          </p>
+          <div className="mt-5 flex flex-col gap-2">
+            <a
+              href="/restaurant"
+              className="rounded-xl bg-amber-400 py-2.5 text-sm font-bold text-slate-950 hover:bg-amber-300"
+            >
+              {s.lang === "uz" ? "Restoran panelini ochish" : "Open Merchant Portal"}
+            </a>
+            <button
+              type="button"
+              onClick={() => void s.handleSignOut()}
+              className="rounded-xl border border-slate-700 bg-slate-800 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-700"
+            >
+              {s.lang === "uz" ? "Hisobdan chiqish" : "Sign Out"}
+            </button>
+          </div>
+        </div>
+      </div>
     );
   }
 
@@ -76,7 +110,14 @@ export default function StudentFoodAIApp() {
     );
   }
 
-  const role = s.authUser.role;
+  const activeVoiceRole = studentMode === "deliver" ? "courier" : "student";
+
+  const switchStudentMode = (next: "eat" | "deliver") => {
+    setStudentMode(next);
+    const nextRole = next === "deliver" ? "courier" : "student";
+    s.setVoiceRole(nextRole);
+    s.setVoiceInput(DEFAULT_PROMPTS[s.lang][nextRole]);
+  };
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-5 sm:px-6 lg:px-8">
@@ -121,27 +162,49 @@ export default function StudentFoodAIApp() {
         onSignOut={() => void s.handleSignOut()}
       />
 
+      {/* 2-in-1 Student + Courier Mode Bar */}
+      <div className="mb-4 grid grid-cols-2 gap-2 rounded-2xl border border-slate-800 bg-slate-900/70 p-1.5">
+        <button
+          type="button"
+          onClick={() => switchStudentMode("eat")}
+          className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-bold transition sm:text-sm ${
+            studentMode === "eat"
+              ? "bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20"
+              : "text-slate-300 hover:bg-slate-800"
+          }`}
+        >
+          <Utensils className="h-4 w-4" />
+          <span>{s.lang === "uz" ? "Taom olish" : "Order Meals"}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => switchStudentMode("deliver")}
+          className={`flex items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-bold transition sm:text-sm ${
+            studentMode === "deliver"
+              ? "bg-sky-500 text-slate-950 shadow-lg shadow-sky-500/20"
+              : "text-slate-300 hover:bg-slate-800"
+          }`}
+        >
+          <Bike className="h-4 w-4" />
+          <span>{s.lang === "uz" ? "Kuryerlik qilish" : "Deliver & Earn"}</span>
+        </button>
+      </div>
+
       <VoiceSandbox
         lang={s.lang}
-        voiceRole={role}
-        lockedRole={role}
-        showPriceSim={role === "restaurant"}
+        voiceRole={activeVoiceRole}
+        lockedRole={activeVoiceRole}
+        showPriceSim={false}
         voiceInput={s.voiceInput}
         voiceBusy={s.voiceBusy}
         callBusy={s.callBusy}
         smsBusy={s.smsBusy}
         audioEnabled={s.audioEnabled}
         speaking={s.speaking}
-        voiceEngineLabel={s.voiceEngineLabel}
-        wsConnected={s.wsConnected}
         transcript={s.transcript}
         timeShiftMin={s.timeShiftMin}
         phoneNumber={s.phoneNumber}
         onChangePhone={s.setPhoneNumber}
-        onChangeRole={(r) => {
-          s.setVoiceRole(r);
-          s.setVoiceInput(DEFAULT_PROMPTS[s.lang][r]);
-        }}
         onChangeInput={s.setVoiceInput}
         onRunVoice={(override) => void s.handleRunVoice(override)}
         onCallPhone={(phone) => void s.handleCallPhone(phone)}
@@ -152,8 +215,8 @@ export default function StudentFoodAIApp() {
               speaker: "ai",
               text:
                 s.lang === "uz"
-                  ? "Tarix tozalandi. Savolingizni yozing yoki gapiring!"
-                  : "Transcript cleared. Ask or speak your next command!",
+                  ? "Tarix tozalandi. Savol bering!"
+                  : "Cleared. Ask me anything!",
             },
           ])
         }
@@ -166,7 +229,7 @@ export default function StudentFoodAIApp() {
         onNotify={s.showToast}
       />
 
-      {role === "student" && (
+      {studentMode === "eat" ? (
         <StudentMarketplace
           batches={s.pricedBatches}
           couriers={s.couriers}
@@ -181,22 +244,7 @@ export default function StudentFoodAIApp() {
           onReserve={(id, mode) => void s.handleReserve(id, mode)}
           onSendOrderPinSms={(order) => void s.handleSendOrderPinSms(order)}
         />
-      )}
-
-      {role === "restaurant" && (
-        <RestaurantPortal
-          lang={s.lang}
-          currency={s.currency}
-          uzsRate={s.uzsRate}
-          restaurants={s.restaurants}
-          busy={s.publishBusy}
-          onPublishManual={(payload) =>
-            void s.addBatch({ ...payload, sourceChannel: "merchant_web" })
-          }
-        />
-      )}
-
-      {role === "courier" && (
+      ) : (
         <CourierPortal
           lang={s.lang}
           currency={s.currency}

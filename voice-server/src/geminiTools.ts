@@ -96,12 +96,20 @@ const VOICE_TOOLS = [
   },
 ];
 
-function getSystemInstruction(role: VoiceRole, lang: VoiceLang = "en"): string {
+function getSystemInstruction(
+  role: VoiceRole,
+  lang: VoiceLang = "en",
+  currency: "UZS" | "USD" = lang === "uz" ? "UZS" : "USD"
+): string {
+  const currencyRule =
+    currency === "UZS"
+      ? " IMPORTANT CURRENCY RULE: Convert all catalog USD prices to Uzbek so'm using 1 USD = 12,900 so'm (rounded to nearest 500 so'm, e.g., $1.95 -> 'yigirma besh ming so'm' or '25 000 so'm'). NEVER mention dollars/USD in your reply — ALWAYS quote prices in so'm. When calling search_student_meals for a user budget stated in so'm, convert it to USD first (budget_so'm / 12900)."
+      : " Quote prices naturally in US dollars.";
   const langRule =
     lang === "uz"
-      ? "Reply ONLY in clear, natural, warm Uzbek (Latin script, no Russian/English mix unless dish or brand name). Keep spoken replies concise (1-2 short sentences, under 180 characters) so phone audio responds quickly. Write prices and codes naturally for speech (e.g., 'bir dollar to'qson sent', 'SF bir yuz bir'). Never read markdown symbols or asterisks."
-      : "Reply in clear, natural, warm English. Keep spoken replies concise (1-2 short sentences, under 180 characters) so phone audio responds quickly. Write prices naturally for speech. Never read markdown symbols, brackets, or asterisks.";
-  const base = `You are the real-time Twilio Voice AI coordinator for Student Food AI — a closed-loop campus marketplace connecting restaurants, verified students, and student couriers. ${langRule}`;
+      ? "Reply ONLY in clear, natural, warm Uzbek (Latin script, no Russian/English mix unless dish or brand name). Keep spoken replies concise (1-2 short sentences, under 180 characters) so phone audio responds quickly. Never read markdown symbols or asterisks."
+      : "Reply in clear, natural, warm English. Keep spoken replies concise (1-2 short sentences, under 180 characters) so phone audio responds quickly. Never read markdown symbols, brackets, or asterisks.";
+  const base = `You are the real-time Voice AI assistant for Student Food AI — a campus marketplace connecting restaurants, verified students, and student couriers. ${langRule}${currencyRule}`;
   if (role === "restaurant") {
     return `${base} You are speaking with a busy restaurant/choyxona owner closing soon. Capture dish name, portion quantity, closing minutes, storage type (hot/bakery/chilled), and allergens, then call publish_surplus_batch.`;
   }
@@ -537,12 +545,15 @@ export async function runVoiceTurn(params: {
   role: VoiceRole;
   userPrompt: string;
   lang?: VoiceLang;
+  currency?: "UZS" | "USD";
   previousInteractionId?: string;
 }): Promise<VoiceTurnResult> {
   const startedAt = Date.now();
   const lang: VoiceLang = params.lang === "uz" ? "uz" : "en";
+  const currency: "UZS" | "USD" =
+    params.currency === "USD" ? "USD" : params.currency === "UZS" ? "UZS" : lang === "uz" ? "UZS" : "USD";
   const apiKey = config.geminiApiKey;
-  console.log(`[VoiceAI] start role=${params.role} lang=${lang} model=${MODEL_NAME}`);
+  console.log(`[VoiceAI] start role=${params.role} lang=${lang} currency=${currency} model=${MODEL_NAME}`);
 
   if (!apiKey || apiKey === "your_gemini_api_key_here") {
     const res = runLocalFallback(params.role, params.userPrompt, lang);
@@ -555,7 +566,7 @@ export async function runVoiceTurn(params: {
     const interaction = await withTimeout(
       ai.interactions.create({
         model: MODEL_NAME,
-        system_instruction: getSystemInstruction(params.role, lang),
+        system_instruction: getSystemInstruction(params.role, lang, currency),
         input: params.userPrompt,
         tools: VOICE_TOOLS,
         ...(params.previousInteractionId ? { previous_interaction_id: params.previousInteractionId } : {}),
@@ -572,7 +583,7 @@ export async function runVoiceTurn(params: {
       const finalInteraction = await withTimeout(
         ai.interactions.create({
           model: MODEL_NAME,
-          system_instruction: getSystemInstruction(params.role, lang),
+          system_instruction: getSystemInstruction(params.role, lang, currency),
           previous_interaction_id: interaction.id,
           tools: VOICE_TOOLS,
           input: [

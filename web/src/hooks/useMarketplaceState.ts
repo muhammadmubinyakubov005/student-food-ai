@@ -988,7 +988,7 @@ export function useMarketplaceState() {
     setVoiceBusy(true);
     setTranscript((prev) => [...prev, { speaker: "caller", text: prompt }]);
 
-    const remote = await simulateVoiceTurn(voiceRole, prompt, lang);
+    const remote = await simulateVoiceTurn(voiceRole, prompt, lang, currency);
     if (remote) {
       applyRemoteSnapshot(remote.state);
       setTranscript((prev) => [
