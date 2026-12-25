@@ -1246,26 +1246,34 @@ describe("P1 Production PostgreSQL Architecture (15 Tests)", { skip: !DB_URL }, 
       });
     }
 
-    // Restaurant A cannot escalate commission or read delivery_pin or hijack Rest B batch
+    // Restaurant A cannot escalate commission or read delivery_pin or hijack Rest B batch (each assertion in its own tx)
     await runAs("authenticated", IDS.authRestA, async (c) => {
       await assert.rejects(
         () => c.query(`UPDATE public.restaurants SET commission_rate = 0.01 WHERE id = $1`, [IDS.restA]),
         /server-controlled/i
       );
+    });
+    await runAs("authenticated", IDS.authRestA, async (c) => {
       await assert.rejects(() => c.query(`SELECT delivery_pin FROM public.orders LIMIT 1`), /permission denied/i);
+    });
+    await runAs("authenticated", IDS.authRestA, async (c) => {
       const pinRes = await c.query<{ pin: string | null }>(`SELECT public.get_my_order_pin($1) AS pin`, [orderAId]);
       assert.equal(pinRes.rows[0].pin, null);
       const hijack = await c.query(`UPDATE public.food_batches SET title = 'Hacked' WHERE id = $1`, [batchBId]);
       assert.equal(hijack.rowCount, 0);
     });
 
-    // Courier A cannot inflate earnings/trust_tier or read delivery_pin
+    // Courier A cannot inflate earnings/trust_tier or read delivery_pin (each assertion in its own tx)
     await runAs("authenticated", IDS.authCourA, async (c) => {
       await assert.rejects(
         () => c.query(`UPDATE public.couriers SET total_earnings_usd = 9999 WHERE id = $1`, [IDS.courA]),
         /server-controlled/i
       );
+    });
+    await runAs("authenticated", IDS.authCourA, async (c) => {
       await assert.rejects(() => c.query(`SELECT delivery_pin FROM public.orders LIMIT 1`), /permission denied/i);
+    });
+    await runAs("authenticated", IDS.authCourA, async (c) => {
       const pinRes = await c.query<{ pin: string | null }>(`SELECT public.get_my_order_pin($1) AS pin`, [orderAId]);
       assert.equal(pinRes.rows[0].pin, null);
     });
