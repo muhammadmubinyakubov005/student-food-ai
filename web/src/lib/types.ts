@@ -12,6 +12,7 @@ export interface Restaurant {
   freshnessScore: number;
   redStrikes: number;
   verifiedFresh: boolean;
+  verificationStatus?: "verified" | "pending" | "suspended";
   commissionRate: number;
   totalRecoveredUsd: number;
 }
@@ -126,4 +127,66 @@ export interface AuditLogItem {
   entityId: string;
   detail: string;
   createdAt: string;
+}
+
+export interface StudentApplication {
+  id: string;
+  fullName: string;
+  university: string;
+  universityEmail: string;
+  studentIdCode: string;
+  dormRoom: string;
+  status: "verified" | "pending" | "rejected";
+  createdAt: string;
+}
+
+export interface PaymentItem {
+  id: string;
+  orderId: string;
+  orderCode: string;
+  provider: "demo_escrow" | "payme" | "click";
+  providerTxId: string;
+  grossAmountUsd: number;
+  restaurantShareUsd: number;
+  platformCommissionUsd: number;
+  courierShareUsd: number;
+  refundedAmountUsd: number;
+  status: "held" | "released" | "refunded";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RestaurantPayoutRow {
+  restaurantId: string;
+  restaurantName: string;
+  commissionRate: number;
+  ordersCount: number;
+  grossUsd: number;
+  commissionUsd: number;
+  netPayoutUsd: number;
+  totalRecoveredAllTimeUsd: number;
+}
+
+export interface PayoutBatchItem {
+  id: string;
+  scheduledFor: string;
+  totalNetPayoutUsd: number;
+  restaurantCount: number;
+  status: "scheduled" | "executed";
+  executedAt: string | null;
+}
+
+export interface WeeklyPayoutSummary {
+  nextSundayIso: string;
+  totalPendingNetUsd: number;
+  rows: RestaurantPayoutRow[];
+  history: PayoutBatchItem[];
+}
+
+export interface AuthUserProfile {
+  id: string;
+  email: string;
+  fullName: string;
+  role: RoleTab;
+  source: "supabase" | "demo";
 }

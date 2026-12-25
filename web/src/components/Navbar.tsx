@@ -1,17 +1,30 @@
 "use client";
 
-import { Bike, Database, GraduationCap, ShieldCheck, Sparkles, Store, Users } from "lucide-react";
+import {
+  Bike,
+  Database,
+  GraduationCap,
+  Lock,
+  ShieldCheck,
+  Sparkles,
+  Store,
+  UserCircle2,
+  Users,
+} from "lucide-react";
 import { I18N, Lang } from "@/lib/i18n";
-import { RoleTab } from "@/lib/types";
+import { AuthUserProfile, RoleTab } from "@/lib/types";
 
 interface NavbarProps {
   activeTab: RoleTab;
   lang: Lang;
   dbConnected: boolean;
   verifiedStudentName: string | null;
+  authUser: AuthUserProfile | null;
+  rbacLocked: boolean;
   onSelectTab: (tab: RoleTab) => void;
   onToggleLang: () => void;
   onOpenVerify: () => void;
+  onOpenAuth: () => void;
 }
 
 export function Navbar({
@@ -19,9 +32,12 @@ export function Navbar({
   lang,
   dbConnected,
   verifiedStudentName,
+  authUser,
+  rbacLocked,
   onSelectTab,
   onToggleLang,
   onOpenVerify,
+  onOpenAuth,
 }: NavbarProps) {
   const t = I18N[lang];
   const tabs: Array<{ id: RoleTab; label: string; icon: typeof Users }> = [
@@ -30,6 +46,9 @@ export function Navbar({
     { id: "courier", label: t.tabs.courier, icon: Bike },
     { id: "admin", label: t.tabs.admin, icon: ShieldCheck },
   ];
+
+  const isTabLocked = (id: RoleTab) =>
+    Boolean(rbacLocked && authUser && authUser.role !== "admin" && authUser.role !== id);
 
   return (
     <header className="mb-6 flex flex-col gap-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-5 backdrop-blur">
@@ -54,7 +73,23 @@ export function Navbar({
             className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 font-medium text-sky-300 hover:bg-sky-500/20"
           >
             <GraduationCap className="h-3.5 w-3.5" />
-            {verifiedStudentName ? `${t.verifiedStudent}` : t.verifyStudent}
+            {verifiedStudentName ? t.verifiedStudent : t.verifyStudent}
+          </button>
+          <button
+            type="button"
+            onClick={onOpenAuth}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium ${
+              authUser
+                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
+                : "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+            }`}
+          >
+            <UserCircle2 className="h-3.5 w-3.5" />
+            {authUser
+              ? `${authUser.role.toUpperCase()} · ${
+                  rbacLocked ? t.roleLockedPill : t.demoModePill
+                }`
+              : t.signInBtn}
           </button>
           <button
             type="button"
@@ -74,21 +109,28 @@ export function Navbar({
           <p className="mt-1 text-sm text-slate-400">{t.subtitle}</p>
         </div>
         <nav className="flex flex-wrap gap-2" aria-label="Role selector">
-          {tabs.map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => onSelectTab(id)}
-              className={`flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition ${
-                activeTab === id
-                  ? "bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20"
-                  : "border border-slate-700 bg-slate-800/70 text-slate-300 hover:bg-slate-800"
-              }`}
-            >
-              <Icon className="h-4 w-4" />
-              {label}
-            </button>
-          ))}
+          {tabs.map(({ id, label, icon: Icon }) => {
+            const locked = isTabLocked(id);
+            return (
+              <button
+                key={id}
+                type="button"
+                disabled={locked}
+                title={locked ? `${t.roleLockedPill} (${authUser?.role})` : undefined}
+                onClick={() => onSelectTab(id)}
+                className={`flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium transition ${
+                  activeTab === id
+                    ? "bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20"
+                    : locked
+                    ? "cursor-not-allowed border border-slate-800 bg-slate-900/50 text-slate-600"
+                    : "border border-slate-700 bg-slate-800/70 text-slate-300 hover:bg-slate-800"
+                }`}
+              >
+                {locked ? <Lock className="h-3.5 w-3.5" /> : <Icon className="h-4 w-4" />}
+                {label}
+              </button>
+            );
+          })}
         </nav>
       </div>
     </header>

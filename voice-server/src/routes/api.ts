@@ -13,6 +13,14 @@ export function createApiRouter(broadcastState: () => void): Router {
       model: config.geminiModel,
       twilioConfigured: config.twilio.isConfigured,
       supabaseConfigured: config.supabase.isConfigured,
+      security: {
+        rateLimitEnabled: true,
+        twilioSignatureEnforced: config.twilio.enforceSignature,
+      },
+      payments: {
+        paymeWebhookReady: true,
+        clickWebhookReady: true,
+      },
     });
   });
 
@@ -143,6 +151,51 @@ export function createApiRouter(broadcastState: () => void): Router {
       res.json({ ...dispute, state: store.getSnapshot() });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : "Could not resolve dispute" });
+    }
+  });
+
+  router.post("/api/admin/restaurants/:id/status", (req, res) => {
+    const status = String(req.body?.status ?? "");
+    if (status !== "verified" && status !== "pending" && status !== "suspended") {
+      res.status(400).json({ error: "status must be 'verified', 'pending', or 'suspended'" });
+      return;
+    }
+    try {
+      const rest = store.updateRestaurantStatus(req.params.id, status);
+      broadcastState();
+      res.json({ ...rest, state: store.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Could not update restaurant status" });
+    }
+  });
+
+  router.post("/api/admin/restaurants/:id/commission", (req, res) => {
+    const rate = Number(req.body?.commissionRate);
+    if (!Number.isFinite(rate)) {
+      res.status(400).json({ error: "commissionRate must be a valid number between 0.05 and 0.25" });
+      return;
+    }
+    try {
+      const rest = store.updateRestaurantCommission(req.params.id, rate);
+      broadcastState();
+      res.json({ ...rest, state: store.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Could not update commission" });
+    }
+  });
+
+  router.post("/api/admin/students/:id/verify", (req, res) => {
+    const status = String(req.body?.status ?? "");
+    if (status !== "verified" && status !== "rejected") {
+      res.status(400).json({ error: "status must be 'verified' or 'rejected'" });
+      return;
+    }
+    try {
+      const student = store.verifyStudentApplication(req.params.id, status);
+      broadcastState();
+      res.json({ ...student, state: store.getSnapshot() });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Could not verify student" });
     }
   });
 

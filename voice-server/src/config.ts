@@ -10,6 +10,8 @@ const geminiModel = (process.env.GEMINI_MODEL ?? "gemini-3.5-flash-lite").trim()
 const twilioAccountSid = (process.env.TWILIO_ACCOUNT_SID ?? "").trim();
 const twilioAuthToken = (process.env.TWILIO_AUTH_TOKEN ?? "").trim();
 const twilioPhoneNumber = (process.env.TWILIO_PHONE_NUMBER ?? "").trim();
+const twilioEnforceSignature =
+  (process.env.TWILIO_ENFORCE_SIGNATURE ?? "").trim().toLowerCase() === "true";
 const supabaseUrl = (process.env.SUPABASE_URL ?? "").trim();
 const supabaseServiceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY ?? "").trim();
 
@@ -23,11 +25,16 @@ export const config = {
     accountSid: twilioAccountSid,
     authToken: twilioAuthToken,
     phoneNumber: twilioPhoneNumber,
+    enforceSignature: twilioEnforceSignature,
     isConfigured: Boolean(twilioAccountSid && twilioAuthToken && twilioPhoneNumber),
   },
   supabase: {
     url: supabaseUrl,
     serviceRoleKey: supabaseServiceRoleKey,
     isConfigured: Boolean(supabaseUrl && supabaseServiceRoleKey),
+  },
+  payments: {
+    paymeTestKey: (process.env.PAYME_TEST_KEY ?? "payme_demo_key").trim(),
+    clickTestSecret: (process.env.CLICK_TEST_SECRET ?? "click_demo_secret").trim(),
   },
 } as const;

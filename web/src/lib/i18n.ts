@@ -147,6 +147,69 @@ export interface UiStrings {
   voiceLogsTitle: string;
   auditLogsTitle: string;
   noLogsYet: string;
+  signInBtn: string;
+  demoModePill: string;
+  roleLockedPill: string;
+  authModal: {
+    title: string;
+    subtitle: string;
+    loginTab: string;
+    signupTab: string;
+    fullName: string;
+    email: string;
+    password: string;
+    role: string;
+    loginSubmit: string;
+    signupSubmit: string;
+    working: string;
+    signedInAs: string;
+    rbacToggleLabel: string;
+    signOutBtn: string;
+    quickDemoTitle: string;
+    demoNote: string;
+  };
+  adminTabs: {
+    overview: string;
+    approvals: string;
+    payments: string;
+    logs: string;
+  };
+  adminApprovals: {
+    restaurantsTitle: string;
+    studentsTitle: string;
+    approve: string;
+    suspend: string;
+    reject: string;
+    saveComm: string;
+    statusLabel: string;
+    commissionLabel: string;
+    noPending: string;
+  };
+  adminPayments: {
+    ledgerTitle: string;
+    ledgerSub: string;
+    orderCol: string;
+    providerCol: string;
+    grossCol: string;
+    restNetCol: string;
+    commCol: string;
+    courierCol: string;
+    statusCol: string;
+    actionCol: string;
+    refundBtn: string;
+    refundedBadge: string;
+    testPaymeBtn: string;
+    testClickBtn: string;
+    payoutTitle: string;
+    nextSundayLabel: string;
+    totalPendingLabel: string;
+    runPayoutBtn: string;
+    exportCsvBtn: string;
+    historyTitle: string;
+    ordersCountLabel: string;
+    allTimeLabel: string;
+    noPayments: string;
+  };
   verifyModal: {
     title: string;
     desc: string;
@@ -320,6 +383,72 @@ export const I18N: Record<Lang, UiStrings> = {
     voiceLogsTitle: "Live Voice AI Call & SMS Logs",
     auditLogsTitle: "Immutable Audit Ledger",
     noLogsYet: "No logs recorded yet.",
+    signInBtn: "Sign In",
+    demoModePill: "Demo Mode",
+    roleLockedPill: "Role-Locked",
+    authModal: {
+      title: "Account & Role Access",
+      subtitle:
+        "Sign in with Supabase Auth for real role-based access, or switch demo roles cleanly during judging.",
+      loginTab: "Sign In",
+      signupTab: "Create Account",
+      fullName: "Full Name",
+      email: "Email",
+      password: "Password",
+      role: "Role",
+      loginSubmit: "Sign In with Supabase",
+      signupSubmit: "Create Account",
+      working: "Please wait...",
+      signedInAs: "Signed in as",
+      rbacToggleLabel: "Enforce Role-Based Access Lock (RBAC)",
+      signOutBtn: "Sign Out",
+      quickDemoTitle: "1-Click Demo Role Switch",
+      demoNote:
+        "Uncheck RBAC Lock anytime to freely showcase all 4 marketplace perspectives in a single tab.",
+    },
+    adminTabs: {
+      overview: "Overview & Disputes",
+      approvals: "Approvals & Commission",
+      payments: "Payments & Payouts",
+      logs: "Voice & Audit Logs",
+    },
+    adminApprovals: {
+      restaurantsTitle: "Partner Restaurant Approvals & Commission",
+      studentsTitle: "Student ID Verification Queue",
+      approve: "Approve",
+      suspend: "Suspend",
+      reject: "Reject",
+      saveComm: "Save",
+      statusLabel: "Status",
+      commissionLabel: "Commission",
+      noPending: "No student applications found.",
+    },
+    adminPayments: {
+      ledgerTitle: "Cashless Split-Payment Ledger (Demo + Test Gateways)",
+      ledgerSub:
+        "MVP note: real customer funds are never held directly — split payouts run in sandbox mode until Payme/Click merchant agreement is active.",
+      orderCol: "Order",
+      providerCol: "Provider",
+      grossCol: "Gross",
+      restNetCol: "Merchant Net",
+      commCol: "Fee",
+      courierCol: "Courier",
+      statusCol: "Status",
+      actionCol: "Action",
+      refundBtn: "Refund",
+      refundedBadge: "Refunded",
+      testPaymeBtn: "Test Payme Webhook",
+      testClickBtn: "Test Click Webhook",
+      payoutTitle: "Weekly Sunday Payout Report",
+      nextSundayLabel: "Next Sunday Close:",
+      totalPendingLabel: "Pending Net Payout:",
+      runPayoutBtn: "Run Sunday Payout",
+      exportCsvBtn: "Export CSV",
+      historyTitle: "Recent Payout Runs",
+      ordersCountLabel: "orders",
+      allTimeLabel: "All-time recovered:",
+      noPayments: "No payment records yet.",
+    },
     verifyModal: {
       title: "Student Verification",
       desc: "Verified student access enables 3rd-degree price discrimination so partner restaurants can offer 50–70% evening discounts without hurting daytime full-price demand.",
@@ -508,6 +637,72 @@ export const I18N: Record<Lang, UiStrings> = {
     voiceLogsTitle: "Jonli Voice AI Qo'ng'iroq va SMS Jurnali",
     auditLogsTitle: "O'zgarmas Audit Jurnali",
     noLogsYet: "Hozircha yozuvlar yo'q.",
+    signInBtn: "Kirish",
+    demoModePill: "Demo Rejim",
+    roleLockedPill: "Rol Himoyalangan",
+    authModal: {
+      title: "Akkaunt va Rol Himoyasi",
+      subtitle:
+        "Haqiqiy rolga asoslangan kirish (RBAC) uchun Supabase Auth orqali kiring yoki hakamlar uchun demo rolni tanlang.",
+      loginTab: "Kirish",
+      signupTab: "Ro'yxatdan o'tish",
+      fullName: "To'liq ism-familiya",
+      email: "Email",
+      password: "Parol",
+      role: "Rol",
+      loginSubmit: "Supabase orqali kirish",
+      signupSubmit: "Akkaunt yaratish",
+      working: "Kutilmoqda...",
+      signedInAs: "Kirilgan akkaunt:",
+      rbacToggleLabel: "Rolga asoslangan kirish blokini (RBAC) yoqish",
+      signOutBtn: "Chiqish",
+      quickDemoTitle: "1 bosishda Demo Rolni tanlash",
+      demoNote:
+        "RBAC qulfini o'chirib qo'ysangiz, bitta oynada barcha 4 ta rolni erkin ko'rsatishingiz mumkin.",
+    },
+    adminTabs: {
+      overview: "Umumiy va Nizolar",
+      approvals: "Tasdiqlash va Komissiya",
+      payments: "To'lovlar va Payout",
+      logs: "Voice va Audit Loglar",
+    },
+    adminApprovals: {
+      restaurantsTitle: "Hamkor Restoranlarni Tasdiqlash va Komissiya",
+      studentsTitle: "Talabalik Hujjatini Tasdiqlash Navbati",
+      approve: "Tasdiqlash",
+      suspend: "To'xtatish",
+      reject: "Rad etish",
+      saveComm: "Saqlash",
+      statusLabel: "Holat",
+      commissionLabel: "Komissiya",
+      noPending: "Talaba arizalari topilmadi.",
+    },
+    adminPayments: {
+      ledgerTitle: "Naqd pulsiz Split-To'lov Jurnali (Demo + Test Shlyuzlar)",
+      ledgerSub:
+        "MVP qoidasi: haqiqiy mablag' o'zimizda ushlab turilmaydi — Payme/Click shartnomasi tasdiqlangunga qadar sinov rejimida ishlaydi.",
+      orderCol: "Buyurtma",
+      providerCol: "Provayder",
+      grossCol: "Jami",
+      restNetCol: "Restoran",
+      commCol: "Komissiya",
+      courierCol: "Kuryer",
+      statusCol: "Holat",
+      actionCol: "Amal",
+      refundBtn: "Qaytarish",
+      refundedBadge: "Qaytarildi",
+      testPaymeBtn: "Payme Webhook sinash",
+      testClickBtn: "Click Webhook sinash",
+      payoutTitle: "Yakshanbalik Haftalik Payout Hisoboti",
+      nextSundayLabel: "Keyingi yakshanba yopilish:",
+      totalPendingLabel: "To'lanadigan sof summa:",
+      runPayoutBtn: "Yakshanba to'lovini bajarish",
+      exportCsvBtn: "CSV yuklab olish",
+      historyTitle: "Oxirgi payout amallari",
+      ordersCountLabel: "ta buyurtma",
+      allTimeLabel: "Jami qaytarilgan:",
+      noPayments: "Hozircha to'lov yozuvlari yo'q.",
+    },
     verifyModal: {
       title: "Talabalikni Tasdiqlash",
       desc: "Tasdiqlangan talaba maqomi restoran kunduzgi narxlarini saqlagan holda kechki 50–70% chegirmalardan foydalanish imkonini beradi.",

@@ -8,11 +8,20 @@ import { store } from "./store.js";
 import { runVoiceTurn, VoiceRole } from "./geminiTools.js";
 import { createApiRouter } from "./routes/api.js";
 import { createTwilioRouter } from "./routes/twilio.js";
+import { createPaymentsRouter } from "./routes/payments.js";
+import { createRateLimiter, securityHeaders } from "./middleware/security.js";
 
 const app = express();
+app.set("trust proxy", 1);
+app.use(securityHeaders);
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+app.use("/api", createRateLimiter({ windowMs: 60_000, max: 120, keyPrefix: "api" }));
+app.use(
+  ["/twilio/outbound", "/twilio/sms"],
+  createRateLimiter({ windowMs: 60_000, max: 20, keyPrefix: "twilio-out" })
+);
 
 const server = http.createServer(app);
 const wss = new WebSocketServer({ noServer: true });
@@ -28,6 +37,7 @@ function broadcastState(): void {
 }
 
 app.use(createApiRouter(broadcastState));
+app.use(createPaymentsRouter(broadcastState));
 app.use(createTwilioRouter(broadcastState));
 
 server.on("upgrade", (request, socket, head) => {

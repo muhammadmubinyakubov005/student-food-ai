@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AdminDashboard } from "@/components/AdminDashboard";
+import { AuthModal } from "@/components/AuthModal";
 import { CourierPledgeModal } from "@/components/CourierPledgeModal";
 import { CourierPortal } from "@/components/CourierPortal";
 import { Navbar } from "@/components/Navbar";
@@ -20,17 +21,24 @@ import {
   mapRemoteOrders,
   payRemoteCourierDebt,
   publishRemoteBatch,
+  refundRemoteOrder,
   RemoteSnapshot,
   resetRemoteCourierLock,
   resetRemoteDemo,
   resolveRemoteDispute,
+  runRemoteSundayPayout,
   sendTwilioSms,
   signRemoteCourierAgreement,
   simulateRemoteCourierBreach,
   simulateVoiceTurn,
+  testClickWebhook,
+  testPaymeWebhook,
   toggleRemoteCourier,
   triggerOutboundCall,
+  updateRemoteRestaurantCommission,
+  updateRemoteRestaurantStatus,
   verifyRemoteDeliveryPin,
+  verifyRemoteStudentApplication,
 } from "@/lib/api";
 import { Lang } from "@/lib/i18n";
 import {
@@ -42,20 +50,24 @@ import {
   INITIAL_RESTAURANTS,
 } from "@/lib/mockData";
 import { calculateDynamicPrice, isAccountUnlocked } from "@/lib/pricing";
-import { fetchLiveCatalog, subscribeToLiveBatches } from "@/lib/supabase";
+import { fetchLiveCatalog, getSupabaseBrowser, subscribeToLiveBatches } from "@/lib/supabase";
 import {
   AuditLogItem,
+  AuthUserProfile,
   CourierProfile,
   DisputeCase,
   FoodBatch,
   ImpactMetrics,
   OrderItem,
+  PaymentItem,
   Restaurant,
   RoleTab,
   StorageType,
+  StudentApplication,
   VoiceLogItem,
   VoiceRole,
   VoiceTranscriptEntry,
+  WeeklyPayoutSummary,
 } from "@/lib/types";
 
 const DEFAULT_PROMPTS: Record<VoiceRole, string> = {
@@ -64,6 +76,8 @@ const DEFAULT_PROMPTS: Record<VoiceRole, string> = {
   courier: "Accept the batch order SF-101 for Dorm #3",
   safety_check: "Buyer is not opening door or giving PIN for SF-101",
 };
+
+const VALID_ROLES: RoleTab[] = ["student", "restaurant", "courier", "admin"];
 
 function speakText(text: string): void {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
@@ -84,9 +98,16 @@ export default function StudentFoodAIApp() {
   const [dbConnected, setDbConnected] = useState<boolean>(false);
   const [wsConnected, setWsConnected] = useState<boolean>(false);
 
+  const [authUser, setAuthUser] = useState<AuthUserProfile | null>(null);
+  const [authOpen, setAuthOpen] = useState<boolean>(false);
+  const [rbacLocked, setRbacLocked] = useState<boolean>(false);
+
   const [restaurants, setRestaurants] = useState<Restaurant[]>(INITIAL_RESTAURANTS);
+  const [studentApplications, setStudentApplications] = useState<StudentApplication[]>([]);
   const [batches, setBatches] = useState<FoodBatch[]>(INITIAL_BATCHES);
   const [orders, setOrders] = useState<OrderItem[]>(INITIAL_ORDERS);
+  const [payments, setPayments] = useState<PaymentItem[]>([]);
+  const [weeklyPayouts, setWeeklyPayouts] = useState<WeeklyPayoutSummary | null>(null);
   const [courier, setCourier] = useState<CourierProfile>(INITIAL_COURIER);
   const [disputes, setDisputes] = useState<DisputeCase[]>(INITIAL_DISPUTES);
   const [voiceLogs, setVoiceLogs] = useState<VoiceLogItem[]>([]);
@@ -145,17 +166,72 @@ export default function StudentFoodAIApp() {
     };
   }, []);
 
+  useEffect(() => {
+    if (rbacLocked && authUser && authUser.role !== "admin" && activeTab !== authUser.role) {
+      setActiveTab(authUser.role);
+    }
+  }, [rbacLocked, authUser, activeTab]);
+
+  useEffect(() => {
+    const sb = getSupabaseBrowser();
+    if (!sb) return;
+    void sb.auth.getSession().then(({ data }) => {
+      const user = data.session?.user;
+      if (user) {
+        const rawRole = String(user.user_metadata?.role ?? "student");
+        const role: RoleTab = VALID_ROLES.includes(rawRole as RoleTab)
+          ? (rawRole as RoleTab)
+          : "student";
+        setAuthUser({
+          id: user.id,
+          email: user.email ?? "",
+          fullName: String(user.user_metadata?.full_name ?? user.email ?? "User"),
+          role,
+          source: "supabase",
+        });
+      }
+    });
+    const { data: sub } = sb.auth.onAuthStateChange((_event, session) => {
+      const user = session?.user;
+      if (user) {
+        const rawRole = String(user.user_metadata?.role ?? "student");
+        const role: RoleTab = VALID_ROLES.includes(rawRole as RoleTab)
+          ? (rawRole as RoleTab)
+          : "student";
+        setAuthUser({
+          id: user.id,
+          email: user.email ?? "",
+          fullName: String(user.user_metadata?.full_name ?? user.email ?? "User"),
+          role,
+          source: "supabase",
+        });
+      }
+    });
+    return () => {
+      sub.subscription.unsubscribe();
+    };
+  }, []);
+
   const applyRemoteSnapshot = useCallback((snapshot?: RemoteSnapshot) => {
     if (!snapshot) return;
     voiceServerActiveRef.current = true;
     if (snapshot.restaurants && snapshot.restaurants.length > 0) {
       setRestaurants(snapshot.restaurants);
     }
+    if (snapshot.studentApplications) {
+      setStudentApplications(snapshot.studentApplications);
+    }
     if (snapshot.batches) {
       setBatches(mapRemoteBatches(snapshot.batches));
     }
     if (snapshot.orders) {
       setOrders(mapRemoteOrders(snapshot.orders));
+    }
+    if (snapshot.payments) {
+      setPayments(snapshot.payments);
+    }
+    if (snapshot.weeklyPayouts) {
+      setWeeklyPayouts(snapshot.weeklyPayouts);
     }
     if (snapshot.couriers && snapshot.couriers.length > 0) {
       setCourier(mapRemoteCourier(snapshot.couriers[0]));
@@ -255,20 +331,30 @@ export default function StudentFoodAIApp() {
     };
   }, [applyRemoteSnapshot, syncFromSupabase]);
 
+  const verifiedRestaurantIds = useMemo(() => {
+    return new Set(
+      restaurants
+        .filter((r) => (r.verificationStatus ?? "verified") === "verified")
+        .map((r) => r.id)
+    );
+  }, [restaurants]);
+
   const pricedBatches = useMemo(() => {
-    return batches.map((b) => {
-      const effectiveMinLeft = Math.max(0, b.minutesLeft - timeShiftMin);
-      const calc = calculateDynamicPrice(
-        b.originalPrice,
-        b.minPrice,
-        b.totalWindowMinutes,
-        effectiveMinLeft,
-        b.initialQty,
-        b.remainingQty
-      );
-      return { ...b, effectiveMinLeft, ...calc };
-    });
-  }, [batches, timeShiftMin]);
+    return batches
+      .filter((b) => verifiedRestaurantIds.size === 0 || verifiedRestaurantIds.has(b.restaurantId))
+      .map((b) => {
+        const effectiveMinLeft = Math.max(0, b.minutesLeft - timeShiftMin);
+        const calc = calculateDynamicPrice(
+          b.originalPrice,
+          b.minPrice,
+          b.totalWindowMinutes,
+          effectiveMinLeft,
+          b.initialQty,
+          b.remainingQty
+        );
+        return { ...b, effectiveMinLeft, ...calc };
+      });
+  }, [batches, timeShiftMin, verifiedRestaurantIds]);
 
   const addBatch = async (payload: {
     restaurantId: string;
@@ -427,7 +513,12 @@ export default function StudentFoodAIApp() {
       showToast(`Handshake #2 verified! Escrow released for ${order.orderCode}.`);
       return;
     }
-    if (!remote.ok && remote.error && remote.error !== "Failed to fetch" && !remote.error.includes("aborted")) {
+    if (
+      !remote.ok &&
+      remote.error &&
+      remote.error !== "Failed to fetch" &&
+      !remote.error.includes("aborted")
+    ) {
       showToast(remote.error);
       return;
     }
@@ -441,29 +532,6 @@ export default function StudentFoodAIApp() {
         o.id === order.id ? { ...o, status: "delivered", escrowStatus: "released" } : o
       )
     );
-    const batch = batches.find((b) => b.id === order.batchId);
-    const saved =
-      Math.max(0, (batch?.originalPrice ?? order.unitPriceUsd * 2) - order.unitPriceUsd) +
-      order.ecoDiscountUsd;
-    const payout = order.fulfillmentMode === "student_delivery" ? 1.3 : 0;
-
-    setImpact((prev) => ({
-      totalMealsRescued: prev.totalMealsRescued + order.quantity,
-      totalFoodKgRescued: Number((prev.totalFoodKgRescued + 0.45 * order.quantity).toFixed(2)),
-      totalCo2KgPrevented: Number((prev.totalCo2KgPrevented + 1.15 * order.quantity).toFixed(2)),
-      totalStudentSavingsUsd: Number((prev.totalStudentSavingsUsd + saved).toFixed(2)),
-      totalRestaurantRecoveredUsd: Number(
-        (prev.totalRestaurantRecoveredUsd + order.unitPriceUsd * 0.88).toFixed(2)
-      ),
-      totalCourierEarningsUsd: Number((prev.totalCourierEarningsUsd + payout).toFixed(2)),
-    }));
-    if (payout > 0) {
-      setCourier((c) => ({
-        ...c,
-        completedDeliveries: c.completedDeliveries + 1,
-        totalEarningsUsd: Number((c.totalEarningsUsd + payout).toFixed(2)),
-      }));
-    }
     showToast(`Handshake #2 verified! Escrow released for ${order.orderCode}.`);
   };
 
@@ -481,23 +549,6 @@ export default function StudentFoodAIApp() {
           : o
       )
     );
-    setDisputes((prev) => [
-      {
-        id: `dsp-${Date.now()}`,
-        orderCode: order.orderCode,
-        targetRole: "student",
-        category: "missing_pin",
-        description:
-          "Courier logged GPS + arrival photo. 30-sec Twilio Voice AI call triggered to verify buyer receipt.",
-        trustWeightUsed: 1.0,
-        collusionFlag: false,
-        crossBuyerFreshYes: 0,
-        crossBuyerFreshNo: 0,
-        status: "investigating",
-        appealState: "none",
-      },
-      ...prev,
-    ]);
     showToast(`30s Twilio safety call triggered for ${order.orderCode}.`);
   };
 
@@ -574,21 +625,81 @@ export default function StudentFoodAIApp() {
     const remote = await resolveRemoteDispute(disputeId, decision);
     if (remote.ok && remote.data?.state) {
       applyRemoteSnapshot(remote.data.state);
-      showToast(`Dispute resolved: ${decision.replace("_", " ")}.`);
-      return;
     }
-    setDisputes((prev) =>
-      prev.map((d) =>
-        d.id === disputeId
-          ? {
-              ...d,
-              status: decision === "uphold" ? "upheld" : "dismissed",
-              appealState: decision === "approve_appeal" ? "approved" : "rejected",
-            }
-          : d
-      )
-    );
     showToast(`Dispute resolved: ${decision.replace("_", " ")}.`);
+  };
+
+  const handleUpdateRestaurantStatus = async (
+    restaurantId: string,
+    status: "verified" | "pending" | "suspended"
+  ) => {
+    const remote = await updateRemoteRestaurantStatus(restaurantId, status);
+    if (remote.ok && remote.data?.state) {
+      applyRemoteSnapshot(remote.data.state);
+      showToast(`Restaurant status updated to ${status.toUpperCase()}.`);
+    } else {
+      showToast(remote.error ?? "Could not update restaurant status.");
+    }
+  };
+
+  const handleUpdateCommission = async (restaurantId: string, rate: number) => {
+    const remote = await updateRemoteRestaurantCommission(restaurantId, rate);
+    if (remote.ok && remote.data?.state) {
+      applyRemoteSnapshot(remote.data.state);
+      showToast(`Commission updated to ${Math.round(rate * 100)}%.`);
+    } else {
+      showToast(remote.error ?? "Could not update commission.");
+    }
+  };
+
+  const handleVerifyStudentApp = async (studentId: string, status: "verified" | "rejected") => {
+    const remote = await verifyRemoteStudentApplication(studentId, status);
+    if (remote.ok && remote.data?.state) {
+      applyRemoteSnapshot(remote.data.state);
+      showToast(`Student application marked as ${status.toUpperCase()}.`);
+    } else {
+      showToast(remote.error ?? "Could not verify student application.");
+    }
+  };
+
+  const handleRefundOrder = async (orderId: string) => {
+    const remote = await refundRemoteOrder(orderId, "Admin refund issued");
+    if (remote.ok && remote.data?.state) {
+      applyRemoteSnapshot(remote.data.state);
+      showToast("Order refunded and recorded in immutable audit ledger.");
+    } else {
+      showToast(remote.error ?? "Refund failed.");
+    }
+  };
+
+  const handleRunSundayPayout = async () => {
+    const remote = await runRemoteSundayPayout();
+    if (remote.ok && remote.data?.state) {
+      applyRemoteSnapshot(remote.data.state);
+      showToast("Sunday weekly payout batch executed (demo settlement)!");
+    } else {
+      showToast(remote.error ?? "Could not execute Sunday payout.");
+    }
+  };
+
+  const handleTestPayme = async (orderCode: string) => {
+    const remote = await testPaymeWebhook(orderCode);
+    if (remote.ok && remote.data?.state) {
+      applyRemoteSnapshot(remote.data.state);
+      showToast(`Payme JSON-RPC webhook confirmed for ${orderCode}!`);
+    } else {
+      showToast(remote.error ?? "Payme webhook test failed.");
+    }
+  };
+
+  const handleTestClick = async (orderCode: string) => {
+    const remote = await testClickWebhook(orderCode);
+    if (remote.ok && remote.data?.state) {
+      applyRemoteSnapshot(remote.data.state);
+      showToast(`Click Shop API webhook confirmed for ${orderCode}!`);
+    } else {
+      showToast(remote.error ?? "Click webhook test failed.");
+    }
   };
 
   const handleResetDemo = async () => {
@@ -768,6 +879,22 @@ export default function StudentFoodAIApp() {
         </div>
       )}
 
+      <AuthModal
+        lang={lang}
+        open={authOpen}
+        authUser={authUser}
+        rbacLocked={rbacLocked}
+        onClose={() => setAuthOpen(false)}
+        onAuthChange={(user) => {
+          setAuthUser(user);
+          if (user && user.role !== "admin") {
+            setActiveTab(user.role);
+          }
+        }}
+        onToggleRbacLock={setRbacLocked}
+        onNotify={showToast}
+      />
+
       <StudentVerifyModal
         lang={lang}
         open={verifyOpen}
@@ -792,9 +919,12 @@ export default function StudentFoodAIApp() {
         lang={lang}
         dbConnected={dbConnected}
         verifiedStudentName={verifiedStudent?.fullName ?? null}
+        authUser={authUser}
+        rbacLocked={rbacLocked}
         onSelectTab={setActiveTab}
         onToggleLang={() => setLang((l) => (l === "en" ? "uz" : "en"))}
         onOpenVerify={() => setVerifyOpen(true)}
+        onOpenAuth={() => setAuthOpen(true)}
       />
 
       <VoiceSandbox
@@ -874,11 +1004,22 @@ export default function StudentFoodAIApp() {
         <AdminDashboard
           lang={lang}
           impact={impact}
+          restaurants={restaurants}
+          studentApplications={studentApplications}
+          payments={payments}
+          weeklyPayouts={weeklyPayouts}
           disputes={disputes}
           voiceLogs={voiceLogs}
           auditLogs={auditLogs}
           resetBusy={resetBusy}
           onResolveDispute={(id, decision) => void handleResolveDispute(id, decision)}
+          onUpdateRestaurantStatus={(id, status) => void handleUpdateRestaurantStatus(id, status)}
+          onUpdateCommission={(id, rate) => void handleUpdateCommission(id, rate)}
+          onVerifyStudentApp={(id, status) => void handleVerifyStudentApp(id, status)}
+          onRefundOrder={(orderId) => void handleRefundOrder(orderId)}
+          onRunSundayPayout={() => void handleRunSundayPayout()}
+          onTestPayme={(code) => void handleTestPayme(code)}
+          onTestClick={(code) => void handleTestClick(code)}
           onResetDemo={() => void handleResetDemo()}
         />
       )}

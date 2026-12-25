@@ -5,10 +5,13 @@ import {
   FoodBatch,
   ImpactMetrics,
   OrderItem,
+  PaymentItem,
   Restaurant,
   StorageType,
+  StudentApplication,
   VoiceLogItem,
   VoiceRole,
+  WeeklyPayoutSummary,
 } from "./types";
 
 const VOICE_SERVER_URL = (
@@ -81,9 +84,12 @@ export interface RawRemoteCourier {
 
 export interface RemoteSnapshot {
   restaurants?: Restaurant[];
+  studentApplications?: StudentApplication[];
   batches?: RawRemoteBatch[];
   couriers?: RawRemoteCourier[];
   orders?: RawRemoteOrder[];
+  payments?: PaymentItem[];
+  weeklyPayouts?: WeeklyPayoutSummary;
   disputes?: DisputeCase[];
   voiceLogs?: VoiceLogItem[];
   auditLogs?: AuditLogItem[];
@@ -393,4 +399,81 @@ export async function sendTwilioSms(to: string, body: string): Promise<SmsRespon
   );
   if (!res.ok) return { ok: false, error: res.error };
   return { ok: true, simulated: res.data?.simulated, messageSid: res.data?.messageSid };
+}
+
+export async function updateRemoteRestaurantStatus(
+  restaurantId: string,
+  status: "verified" | "pending" | "suspended"
+): Promise<ApiResult<Restaurant & { state?: RemoteSnapshot }>> {
+  return fetchJson(`/api/admin/restaurants/${encodeURIComponent(restaurantId)}/status`, {
+    method: "POST",
+    body: JSON.stringify({ status }),
+  });
+}
+
+export async function updateRemoteRestaurantCommission(
+  restaurantId: string,
+  commissionRate: number
+): Promise<ApiResult<Restaurant & { state?: RemoteSnapshot }>> {
+  return fetchJson(`/api/admin/restaurants/${encodeURIComponent(restaurantId)}/commission`, {
+    method: "POST",
+    body: JSON.stringify({ commissionRate }),
+  });
+}
+
+export async function verifyRemoteStudentApplication(
+  studentId: string,
+  status: "verified" | "rejected"
+): Promise<ApiResult<StudentApplication & { state?: RemoteSnapshot }>> {
+  return fetchJson(`/api/admin/students/${encodeURIComponent(studentId)}/verify`, {
+    method: "POST",
+    body: JSON.stringify({ status }),
+  });
+}
+
+export async function refundRemoteOrder(
+  orderId: string,
+  reason = "Admin refund issued"
+): Promise<ApiResult<RawRemoteOrder & { state?: RemoteSnapshot }>> {
+  return fetchJson(`/api/payments/${encodeURIComponent(orderId)}/refund`, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+}
+
+export async function runRemoteSundayPayout(): Promise<
+  ApiResult<{ payout: unknown; state?: RemoteSnapshot }>
+> {
+  return fetchJson("/api/payments/payouts/run-sunday", { method: "POST" });
+}
+
+export async function testPaymeWebhook(
+  orderCode: string
+): Promise<ApiResult<{ result?: { transaction?: string }; state?: RemoteSnapshot }>> {
+  return fetchJson("/api/payments/payme/webhook", {
+    method: "POST",
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: Date.now(),
+      method: "PerformTransaction",
+      params: {
+        id: `PAYME-${Date.now().toString().slice(-6)}`,
+        account: { order_code: orderCode },
+      },
+    }),
+  });
+}
+
+export async function testClickWebhook(
+  orderCode: string
+): Promise<ApiResult<{ click_trans_id?: string; state?: RemoteSnapshot }>> {
+  return fetchJson("/api/payments/click/webhook", {
+    method: "POST",
+    body: JSON.stringify({
+      click_trans_id: `CLICK-${Date.now().toString().slice(-6)}`,
+      merchant_trans_id: orderCode,
+      action: 1,
+      error: 0,
+    }),
+  });
 }

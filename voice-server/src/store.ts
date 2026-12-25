@@ -1,4 +1,5 @@
 import { calculateDynamicPrice, calculateBatchCourierEconomics, isAccountUnlocked } from "./pricing.js";
+import { syncAuditToSupabase, syncVoiceLogToSupabase } from "./supabaseSync.js";
 
 export type StorageType = "hot" | "chilled" | "bakery" | "ambient";
 export type FulfillmentMode = "self_pickup" | "student_delivery";
@@ -24,7 +25,44 @@ export interface RestaurantRecord {
   freshnessScore: number;
   redStrikes: number;
   verifiedFresh: boolean;
+  verificationStatus: "verified" | "pending" | "suspended";
   totalRecoveredUsd: number;
+}
+
+export interface StudentApplicationRecord {
+  id: string;
+  fullName: string;
+  university: string;
+  universityEmail: string;
+  studentIdCode: string;
+  dormRoom: string;
+  status: "verified" | "pending" | "rejected";
+  createdAt: string;
+}
+
+export interface PaymentRecord {
+  id: string;
+  orderId: string;
+  orderCode: string;
+  provider: "demo_escrow" | "payme" | "click";
+  providerTxId: string;
+  grossAmountUsd: number;
+  restaurantShareUsd: number;
+  platformCommissionUsd: number;
+  courierShareUsd: number;
+  refundedAmountUsd: number;
+  status: "held" | "released" | "refunded";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PayoutBatchRecord {
+  id: string;
+  scheduledFor: string;
+  totalNetPayoutUsd: number;
+  restaurantCount: number;
+  status: "scheduled" | "executed";
+  executedAt: string | null;
 }
 
 export interface FoodBatchRecord {
@@ -178,6 +216,7 @@ function buildSeedState() {
       freshnessScore: 99.1,
       redStrikes: 0,
       verifiedFresh: true,
+      verificationStatus: "verified",
       totalRecoveredUsd: 648.5,
     },
     {
@@ -192,6 +231,7 @@ function buildSeedState() {
       freshnessScore: 98.4,
       redStrikes: 0,
       verifiedFresh: true,
+      verificationStatus: "verified",
       totalRecoveredUsd: 412.0,
     },
     {
@@ -206,7 +246,75 @@ function buildSeedState() {
       freshnessScore: 95.8,
       redStrikes: 0,
       verifiedFresh: true,
+      verificationStatus: "verified",
       totalRecoveredUsd: 295.4,
+    },
+    {
+      id: "rest-4",
+      name: "Tashkent Osh Markazi",
+      category: "Choyxona",
+      campusZone: "South Gate",
+      distanceKm: 0.65,
+      walkMinutes: 8,
+      phone: "+998901001004",
+      commissionRate: 0.1,
+      freshnessScore: 97.2,
+      redStrikes: 0,
+      verifiedFresh: true,
+      verificationStatus: "pending",
+      totalRecoveredUsd: 0,
+    },
+  ];
+
+  const studentApplications: StudentApplicationRecord[] = [
+    {
+      id: "stu-app-1",
+      fullName: "Azizbek Tursunov",
+      university: "Tashkent State University of Economics",
+      universityEmail: "aziz@student.edu",
+      studentIdCode: "TSUE-2027-0412",
+      dormRoom: "Dorm #3, Room 308",
+      status: "verified",
+      createdAt: mins(-2400),
+    },
+    {
+      id: "stu-app-2",
+      fullName: "Dilnoza Karimova",
+      university: "Tashkent State University of Economics",
+      universityEmail: "dilnoza.k@student.edu",
+      studentIdCode: "TSUE-2027-1094",
+      dormRoom: "Dorm #2, Room 114",
+      status: "pending",
+      createdAt: mins(-90),
+    },
+  ];
+
+  const payments: PaymentRecord[] = [
+    {
+      id: "pay-101",
+      orderId: "ord-101",
+      orderCode: "SF-101",
+      provider: "demo_escrow",
+      providerTxId: "ESC-SF-101",
+      grossAmountUsd: 2.4,
+      restaurantShareUsd: 1.76,
+      platformCommissionUsd: 0.19,
+      courierShareUsd: 0.45,
+      refundedAmountUsd: 0,
+      status: "held",
+      createdAt: mins(-12),
+      updatedAt: mins(-12),
+    },
+  ];
+
+  const payoutHistory: PayoutBatchRecord[] = [
+    {
+      id: "payout-prev-1",
+      scheduledFor: mins(-10080),
+      totalNetPayoutUsd: 384.2,
+      restaurantCount: 3,
+      status: "executed",
+      executedAt: mins(-10020),
     },
   ];
 
@@ -430,14 +538,29 @@ function buildSeedState() {
     totalCourierEarningsUsd: 214.8,
   };
 
-  return { restaurants, batches, couriers, orders, disputes, voiceLogs, auditLogs, impact };
+  return {
+    restaurants,
+    studentApplications,
+    batches,
+    couriers,
+    orders,
+    payments,
+    payoutHistory,
+    disputes,
+    voiceLogs,
+    auditLogs,
+    impact,
+  };
 }
 
 class LiveCampusStore {
   restaurants: RestaurantRecord[] = [];
+  studentApplications: StudentApplicationRecord[] = [];
   batches: FoodBatchRecord[] = [];
   couriers: CourierRecord[] = [];
   orders: OrderRecord[] = [];
+  payments: PaymentRecord[] = [];
+  payoutHistory: PayoutBatchRecord[] = [];
   disputes: DisputeRecord[] = [];
   voiceLogs: VoiceLogRecord[] = [];
   auditLogs: AuditLogRecord[] = [];
@@ -450,9 +573,12 @@ class LiveCampusStore {
   private hydrateFromSeed() {
     const seed = buildSeedState();
     this.restaurants = seed.restaurants;
+    this.studentApplications = seed.studentApplications;
     this.batches = seed.batches;
     this.couriers = seed.couriers;
     this.orders = seed.orders;
+    this.payments = seed.payments;
+    this.payoutHistory = seed.payoutHistory;
     this.disputes = seed.disputes;
     this.voiceLogs = seed.voiceLogs;
     this.auditLogs = seed.auditLogs;
@@ -485,14 +611,63 @@ class LiveCampusStore {
   }
 
   private addAudit(action: string, entityType: string, entityId: string, detail: string) {
-    this.auditLogs.unshift({
+    const entry: AuditLogRecord = {
       id: `aud-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       action,
       entityType,
       entityId,
       detail,
       createdAt: new Date().toISOString(),
+    };
+    this.auditLogs.unshift(entry);
+    void syncAuditToSupabase(entry);
+  }
+
+  private getNextSundayIso(): string {
+    const d = new Date();
+    const day = d.getUTCDay();
+    const daysUntilSunday = day === 0 ? 7 : 7 - day;
+    d.setUTCDate(d.getUTCDate() + daysUntilSunday);
+    d.setUTCHours(18, 0, 0, 0);
+    return d.toISOString();
+  }
+
+  getWeeklyPayouts() {
+    const rows = this.restaurants.map((rest) => {
+      const restPayments = this.payments.filter((p) => {
+        const order = this.orders.find((o) => o.id === p.orderId);
+        return order?.restaurantId === rest.id && p.status !== "refunded";
+      });
+      const pendingNetUsd = Math.round(
+        restPayments.reduce((sum, p) => sum + p.restaurantShareUsd, 0) * 100
+      ) / 100;
+      const pendingCommissionUsd = Math.round(
+        restPayments.reduce((sum, p) => sum + p.platformCommissionUsd, 0) * 100
+      ) / 100;
+      const grossUsd = Math.round((pendingNetUsd + pendingCommissionUsd) * 100) / 100;
+
+      return {
+        restaurantId: rest.id,
+        restaurantName: rest.name,
+        commissionRate: rest.commissionRate,
+        ordersCount: restPayments.length,
+        grossUsd,
+        commissionUsd: pendingCommissionUsd,
+        netPayoutUsd: pendingNetUsd,
+        totalRecoveredAllTimeUsd: rest.totalRecoveredUsd,
+      };
     });
+
+    const totalPendingNetUsd = Math.round(
+      rows.reduce((sum, r) => sum + r.netPayoutUsd, 0) * 100
+    ) / 100;
+
+    return {
+      nextSundayIso: this.getNextSundayIso(),
+      totalPendingNetUsd,
+      rows,
+      history: this.payoutHistory.slice(0, 10),
+    };
   }
 
   getEnrichedBatches() {
@@ -526,12 +701,15 @@ class LiveCampusStore {
   getSnapshot() {
     return {
       restaurants: this.restaurants,
+      studentApplications: this.studentApplications,
       batches: this.getEnrichedBatches(),
       couriers: this.couriers.map((c) => ({
         ...c,
         access: isAccountUnlocked(c.suspendedUntil, c.unpaidDebtUsd),
       })),
       orders: this.orders,
+      payments: this.payments,
+      weeklyPayouts: this.getWeeklyPayouts(),
       disputes: this.disputes,
       voiceLogs: this.voiceLogs.slice(0, 30),
       auditLogs: this.auditLogs.slice(0, 40),
@@ -673,6 +851,29 @@ class LiveCampusStore {
     };
 
     this.orders.unshift(order);
+
+    const rest = this.restaurants.find((r) => r.id === order.restaurantId);
+    const commRate = rest?.commissionRate ?? 0.12;
+    const foodNet = Math.max(0, subtotal - ecoDiscountUsd);
+    const platformCommissionUsd = Math.round(foodNet * commRate * 100) / 100;
+    const restaurantShareUsd = Math.round((foodNet - platformCommissionUsd) * 100) / 100;
+    const nowIso = new Date().toISOString();
+    this.payments.unshift({
+      id: `pay-${Date.now()}`,
+      orderId: order.id,
+      orderCode: order.orderCode,
+      provider: "demo_escrow",
+      providerTxId: `ESC-${order.orderCode}`,
+      grossAmountUsd: order.totalPaidUsd,
+      restaurantShareUsd,
+      platformCommissionUsd,
+      courierShareUsd: deliveryFeeUsd,
+      refundedAmountUsd: 0,
+      status: "held",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+
     this.addAudit("ORDER_CREATED", "order", order.id, `${order.orderCode} (${mode}) held $${order.totalPaidUsd.toFixed(2)} in Escrow.`);
     return order;
   }
@@ -699,6 +900,12 @@ class LiveCampusStore {
     order.status = "delivered";
     order.escrowStatus = "released";
     order.deliveredAt = new Date().toISOString();
+
+    const pay = this.payments.find((p) => p.orderId === order.id || p.orderCode === order.orderCode);
+    if (pay) {
+      pay.status = "released";
+      pay.updatedAt = new Date().toISOString();
+    }
 
     const batch = this.batches.find((b) => b.id === order.batchId);
     const rest = this.restaurants.find((r) => r.id === order.restaurantId);
@@ -850,12 +1057,22 @@ class LiveCampusStore {
 
     const linkedOrder = this.orders.find((o) => o.id === dispute.orderId || o.orderCode === dispute.orderCode);
     if (linkedOrder) {
+      const linkedPay = this.payments.find((p) => p.orderId === linkedOrder.id || p.orderCode === linkedOrder.orderCode);
       if (decision === "uphold") {
         linkedOrder.status = "refunded";
         linkedOrder.escrowStatus = "refunded";
+        if (linkedPay) {
+          linkedPay.status = "refunded";
+          linkedPay.refundedAmountUsd = linkedPay.grossAmountUsd;
+          linkedPay.updatedAt = new Date().toISOString();
+        }
       } else {
         linkedOrder.status = "delivered";
         linkedOrder.escrowStatus = "released";
+        if (linkedPay) {
+          linkedPay.status = "released";
+          linkedPay.updatedAt = new Date().toISOString();
+        }
       }
     }
 
@@ -866,6 +1083,165 @@ class LiveCampusStore {
       `${dispute.orderCode} resolved as ${decision} (status=${dispute.status}, appeal=${dispute.appealState}).`
     );
     return dispute;
+  }
+
+  updateRestaurantStatus(restaurantId: string, status: "verified" | "pending" | "suspended") {
+    const rest = this.restaurants.find((r) => r.id === restaurantId);
+    if (!rest) throw new Error("Restaurant not found");
+    rest.verificationStatus = status;
+    this.addAudit(
+      "RESTAURANT_STATUS_UPDATED",
+      "restaurant",
+      rest.id,
+      `${rest.name} verification status set to ${status.toUpperCase()}.`
+    );
+    return rest;
+  }
+
+  updateRestaurantCommission(restaurantId: string, rate: number) {
+    const rest = this.restaurants.find((r) => r.id === restaurantId);
+    if (!rest) throw new Error("Restaurant not found");
+    const clamped = Math.max(0.05, Math.min(0.25, Math.round(rate * 100) / 100));
+    rest.commissionRate = clamped;
+    this.addAudit(
+      "COMMISSION_UPDATED",
+      "restaurant",
+      rest.id,
+      `${rest.name} commission updated to ${Math.round(clamped * 100)}%.`
+    );
+    return rest;
+  }
+
+  verifyStudentApplication(studentId: string, status: "verified" | "rejected") {
+    const app = this.studentApplications.find((s) => s.id === studentId);
+    if (!app) throw new Error("Student application not found");
+    app.status = status;
+    this.addAudit(
+      "STUDENT_VERIFICATION_UPDATED",
+      "student",
+      app.id,
+      `${app.fullName} (${app.studentIdCode}) marked as ${status.toUpperCase()}.`
+    );
+    return app;
+  }
+
+  refundOrder(orderId: string, reason = "Admin refund issued") {
+    const order = this.orders.find((o) => o.id === orderId || o.orderCode === orderId);
+    if (!order) throw new Error("Order not found");
+    if (order.status === "refunded") {
+      throw new Error("Order is already refunded.");
+    }
+    const wasDelivered = order.status === "delivered";
+    order.status = "refunded";
+    order.escrowStatus = "refunded";
+
+    if (!wasDelivered) {
+      const batch = this.batches.find((b) => b.id === order.batchId);
+      if (batch) {
+        batch.remainingQty = Math.min(batch.initialQty, batch.remainingQty + order.quantity);
+        if (batch.status === "sold_out" && batch.remainingQty > 0) {
+          batch.status = "active";
+        }
+      }
+    }
+
+    const payment = this.payments.find((p) => p.orderId === order.id || p.orderCode === order.orderCode);
+    if (payment) {
+      payment.status = "refunded";
+      payment.refundedAmountUsd = payment.grossAmountUsd;
+      payment.updatedAt = new Date().toISOString();
+    }
+
+    this.addAudit(
+      "ORDER_REFUNDED",
+      "order",
+      order.id,
+      `${order.orderCode} refunded $${order.totalPaidUsd.toFixed(2)} (${reason}).`
+    );
+    return order;
+  }
+
+  processGatewayWebhook(
+    provider: "payme" | "click",
+    payload: { orderCode: string; action: "confirm" | "cancel"; txId?: string }
+  ) {
+    const order = this.orders.find(
+      (o) => o.orderCode === payload.orderCode || o.id === payload.orderCode
+    );
+    const txId =
+      payload.txId ?? `${provider.toUpperCase()}-${Date.now().toString().slice(-6)}`;
+    let payment = this.payments.find(
+      (p) => p.orderCode === payload.orderCode || (order && p.orderId === order.id)
+    );
+
+    if (!payment && order) {
+      const rest = this.restaurants.find((r) => r.id === order.restaurantId);
+      const commRate = rest?.commissionRate ?? 0.1;
+      const foodNet = Math.max(0, order.unitPriceUsd * order.quantity - order.ecoDiscountUsd);
+      const comm = Math.round(foodNet * commRate * 100) / 100;
+      const nowIso = new Date().toISOString();
+      payment = {
+        id: `pay-${Date.now()}`,
+        orderId: order.id,
+        orderCode: order.orderCode,
+        provider,
+        providerTxId: txId,
+        grossAmountUsd: order.totalPaidUsd,
+        restaurantShareUsd: Math.round((foodNet - comm) * 100) / 100,
+        platformCommissionUsd: comm,
+        courierShareUsd: order.deliveryFeeUsd,
+        refundedAmountUsd: 0,
+        status: "held",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      this.payments.unshift(payment);
+    }
+
+    if (payment) {
+      payment.provider = provider;
+      payment.providerTxId = txId;
+      payment.updatedAt = new Date().toISOString();
+      if (payload.action === "cancel") {
+        payment.status = "refunded";
+        payment.refundedAmountUsd = payment.grossAmountUsd;
+        if (order) {
+          order.status = "refunded";
+          order.escrowStatus = "refunded";
+        }
+      } else {
+        payment.status = "held";
+      }
+    }
+
+    this.addAudit(
+      `${provider.toUpperCase()}_WEBHOOK_${payload.action.toUpperCase()}`,
+      "payment",
+      payment?.id ?? payload.orderCode,
+      `Gateway ${provider} ${payload.action} for ${payload.orderCode} (tx=${txId}).`
+    );
+
+    return { ok: true, provider, orderCode: payload.orderCode, txId, payment };
+  }
+
+  executeSundayPayout() {
+    const summary = this.getWeeklyPayouts();
+    const batch: PayoutBatchRecord = {
+      id: `payout-${Date.now()}`,
+      scheduledFor: summary.nextSundayIso,
+      totalNetPayoutUsd: summary.totalPendingNetUsd,
+      restaurantCount: summary.rows.filter((r) => r.netPayoutUsd > 0).length,
+      status: "executed",
+      executedAt: new Date().toISOString(),
+    };
+    this.payoutHistory.unshift(batch);
+    this.addAudit(
+      "SUNDAY_PAYOUT_EXECUTED",
+      "payout",
+      batch.id,
+      `Executed weekly payout batch: $${batch.totalNetPayoutUsd.toFixed(2)} across ${batch.restaurantCount} active restaurants (demo settlement).`
+    );
+    return batch;
   }
 
   resetDemo() {
@@ -884,6 +1260,7 @@ class LiveCampusStore {
     if (this.voiceLogs.length > 30) {
       this.voiceLogs.length = 30;
     }
+    void syncVoiceLogToSupabase(entry);
     return entry;
   }
 }

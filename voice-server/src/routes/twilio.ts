@@ -3,6 +3,7 @@ import twilio from "twilio";
 import { config } from "../config.js";
 import { store } from "../store.js";
 import { runVoiceTurn, VoiceRole } from "../geminiTools.js";
+import { twilioSignatureMiddleware } from "../middleware/security.js";
 
 const GREETINGS: Record<VoiceRole, string> = {
   restaurant:
@@ -54,7 +55,7 @@ export function createTwilioRouter(broadcastState: () => void): Router {
    * - Default (Full Access / $25 Promo Code): Twilio <ConversationRelay> WebSocket streaming
    * - Limited Trial (?mode=gather): Programmable Voice <Gather input="speech"> (works at $0 today!)
    */
-  router.post("/twilio/voice", (req, res) => {
+  router.post("/twilio/voice", twilioSignatureMiddleware, (req, res) => {
     const role = parseRole(req.query.role);
     const mode = String(req.query.mode ?? "relay");
     const greeting = escapeXml(GREETINGS[role]);
@@ -92,7 +93,7 @@ export function createTwilioRouter(broadcastState: () => void): Router {
   /**
    * Limited Trial Multi-Turn Speech Handler (Twilio <Gather input="speech"> -> Gemini Helium)
    */
-  router.post("/twilio/gather-turn", async (req, res) => {
+  router.post("/twilio/gather-turn", twilioSignatureMiddleware, async (req, res) => {
     const role = parseRole(req.query.role);
     const previousInteractionId = req.query.prev ? String(req.query.prev) : undefined;
     const speech = String(req.body.SpeechResult ?? "").trim();
