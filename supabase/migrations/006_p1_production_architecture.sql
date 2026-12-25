@@ -103,12 +103,14 @@ CREATE POLICY "students_self_update"
             SELECT 1 FROM public.users u
             WHERE u.id = user_id AND u.auth_user_id = (SELECT auth.uid())
         )
+        AND verification_state = 'pending'
     )
     WITH CHECK (
         EXISTS (
             SELECT 1 FROM public.users u
             WHERE u.id = user_id AND u.auth_user_id = (SELECT auth.uid())
         )
+        AND verification_state = 'pending'
     );
 
 CREATE OR REPLACE FUNCTION public.protect_student_privileged_columns()
@@ -118,6 +120,14 @@ SET search_path = ''
 AS $$
 BEGIN
     IF current_user NOT IN ('postgres', 'supabase_admin', 'service_role') THEN
+        IF OLD.verification_state = 'verified' AND (
+            NEW.student_id_code IS DISTINCT FROM OLD.student_id_code
+            OR NEW.university_name IS DISTINCT FROM OLD.university_name
+            OR NEW.university_email IS DISTINCT FROM OLD.university_email
+        ) THEN
+            RAISE EXCEPTION 'Forbidden: verified student identity fields cannot be modified by student';
+        END IF;
+
         IF NEW.verification_state IS DISTINCT FROM OLD.verification_state
            OR NEW.verified_by_admin IS DISTINCT FROM OLD.verified_by_admin
            OR NEW.verified_at IS DISTINCT FROM OLD.verified_at
@@ -219,6 +229,29 @@ DROP TRIGGER IF EXISTS trg_restaurants_protect_privileged ON public.restaurants;
 CREATE TRIGGER trg_restaurants_protect_privileged
     BEFORE UPDATE ON public.restaurants
     FOR EACH ROW EXECUTE FUNCTION public.protect_restaurant_privileged_columns();
+
+-- ----------------------------------------------------------------------------
+-- 4B. PERSISTENT IDEMPOTENCY KEYS & PAYMENT PAYOUT/REFUND TRACKING
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.idempotency_keys (
+    key             TEXT PRIMARY KEY,
+    scope           TEXT NOT NULL,
+    response_status INTEGER NOT NULL,
+    response_body   JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE public.idempotency_keys ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.idempotency_keys FROM anon, authenticated;
+
+ALTER TABLE public.payments
+    ADD COLUMN IF NOT EXISTS payout_batch_id     UUID REFERENCES public.payouts(id) ON DELETE SET NULL,
+    ADD COLUMN IF NOT EXISTS refunded_amount_usd NUMERIC(10, 2) NOT NULL DEFAULT 0 CHECK (refunded_amount_usd >= 0),
+    ADD COLUMN IF NOT EXISTS updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+CREATE INDEX IF NOT EXISTS idx_payments_unsettled
+    ON public.payments (status, payout_batch_id)
+    WHERE payout_batch_id IS NULL;
 
 -- ----------------------------------------------------------------------------
 -- 5. FINANCIAL & AUDIT TABLE MINIMAL PRIVILEGES (Deny-by-default for anon)

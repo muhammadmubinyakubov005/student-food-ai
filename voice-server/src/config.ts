@@ -74,10 +74,28 @@ export const config = {
     isConfigured: Boolean(databaseUrl),
   },
   payments: {
-    paymeTestKey: (process.env.PAYME_TEST_KEY ?? "payme_demo_key").trim(),
+    paymeTestKey: (process.env.PAYME_MERCHANT_KEY ?? process.env.PAYME_TEST_KEY ?? "").trim(),
     paymeEnforceAuth: (process.env.PAYME_ENFORCE_AUTH ?? "").trim().toLowerCase() === "true",
-    clickTestSecret: (process.env.CLICK_TEST_SECRET ?? "click_demo_secret").trim(),
+    clickTestSecret: (process.env.CLICK_SECRET_KEY ?? process.env.CLICK_TEST_SECRET ?? "").trim(),
     clickEnforceSignature:
       (process.env.CLICK_ENFORCE_SIGNATURE ?? "").trim().toLowerCase() === "true",
   },
 } as const;
+
+export function isProductionEnv(): boolean {
+  return (process.env.NODE_ENV ?? "").trim().toLowerCase() === "production";
+}
+
+export function getPaymentSecrets() {
+  const paymeKey = (process.env.PAYME_MERCHANT_KEY ?? process.env.PAYME_TEST_KEY ?? "").trim();
+  const clickSecret = (process.env.CLICK_SECRET_KEY ?? process.env.CLICK_TEST_SECRET ?? "").trim();
+  const enforcePayme =
+    isProductionEnv() ||
+    (process.env.PAYME_ENFORCE_AUTH ?? "").trim().toLowerCase() === "true" ||
+    Boolean(paymeKey);
+  const enforceClick =
+    isProductionEnv() ||
+    (process.env.CLICK_ENFORCE_SIGNATURE ?? "").trim().toLowerCase() === "true" ||
+    Boolean(clickSecret);
+  return { paymeKey, clickSecret, enforcePayme, enforceClick };
+}

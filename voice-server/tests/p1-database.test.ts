@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
@@ -689,5 +690,267 @@ describe("P1 Production PostgreSQL Architecture (15 Tests)", { skip: !DB_URL }, 
       () => pool.query(`DELETE FROM public.audit_logs WHERE id = $1`, [logId]),
       /immutable/i
     );
+  });
+
+  it("16. Student ID tampering blocked for verified student (API + SQL trigger), allowed for admin", async () => {
+    // API block for verified Student A
+    const tamperApi = await req(srv.url, "/api/students/verify-request", {
+      method: "POST",
+      token: "tok-stud-a",
+      body: JSON.stringify({
+        universityName: "TSUE",
+        studentIdCode: "HACKED-999",
+        dormRoom: "Dorm 1",
+      }),
+    });
+    assert.equal(tamperApi.status, 403);
+    assert.equal(tamperApi.body.code, "VERIFIED_STUDENT_ID_LOCKED");
+
+    // SQL trigger block under authenticated role
+    const c = await pool.connect();
+    try {
+      await c.query("BEGIN");
+      await c.query("SET LOCAL ROLE authenticated");
+      await c.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [IDS.authStudA]);
+      await assert.rejects(
+        () => c.query(`UPDATE public.students SET student_id_code = 'HACKED-SQL' WHERE id = $1`, [IDS.studA]),
+        /verified student identity fields|0 rows|permission/i
+      );
+    } finally {
+      await c.query("ROLLBACK").catch(() => {});
+      c.release();
+    }
+
+    // Admin update succeeds and logs audit event
+    const adminEdit = await req(srv.url, `/api/admin/students/${IDS.studA}/student-id`, {
+      method: "POST",
+      token: "tok-admin",
+      body: JSON.stringify({ studentIdCode: "TSUE-P1-0001-FIXED", note: "Corrected typo" }),
+    });
+    assert.equal(adminEdit.status, 200);
+    assert.equal(adminEdit.body.studentIdCode, "TSUE-P1-0001-FIXED");
+
+    const audit = await pool.query(
+      `SELECT action FROM public.audit_logs WHERE entity_id = $1 AND action = 'ADMIN_STUDENT_ID_UPDATED'`,
+      [IDS.studA]
+    );
+    assert.equal(audit.rows.length, 1);
+  });
+
+  it("17. DATABASE_URL missing in production refuses to start (no in-memory fallback)", () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevDbUrl = process.env.DATABASE_URL;
+    const prevPool = pool;
+    try {
+      setDbPoolForTest(null);
+      process.env.NODE_ENV = "production";
+      delete process.env.DATABASE_URL;
+      assert.throws(() => createApp({ disableRateLimit: true }), /FATAL: DATABASE_URL is required in production/i);
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+      if (prevDbUrl !== undefined) process.env.DATABASE_URL = prevDbUrl;
+      setDbPoolForTest(prevPool);
+    }
+  });
+
+  it("18. Disputes resolve & Courier admin (breach / pay-debt / reset-lock) persist in PostgreSQL with audit logs", async () => {
+    // Seed a complaint row
+    const compRes = await pool.query<{ id: string }>(
+      `INSERT INTO public.complaints (order_id, reporter_user_id, target_role, category, description)
+       VALUES ($1, $2, 'courier', 'late_delivery', 'Test complaint')
+       RETURNING id`,
+      [orderAId, IDS.userStudA]
+    );
+    const compId = compRes.rows[0].id;
+
+    const resolved = await req(srv.url, `/api/disputes/${compId}/resolve`, {
+      method: "POST",
+      token: "tok-admin",
+      body: JSON.stringify({ decision: "dismiss", note: "Verified arrival time" }),
+    });
+    assert.equal(resolved.status, 200);
+    assert.equal(resolved.body.status, "dismissed");
+
+    const breach = await req(srv.url, `/api/couriers/${IDS.courA}/breach`, {
+      method: "POST",
+      token: "tok-admin",
+      body: JSON.stringify({ debtUsd: 5.0, reason: "Late handoff test" }),
+    });
+    assert.equal(breach.status, 200);
+    assert.equal(breach.body.unpaidDebtUsd, 5);
+
+    const paid = await req(srv.url, `/api/couriers/${IDS.courA}/pay-debt`, {
+      method: "POST",
+      token: "tok-admin",
+    });
+    assert.equal(paid.status, 200);
+    assert.equal(paid.body.unpaidDebtUsd, 0);
+
+    const reset = await req(srv.url, `/api/couriers/${IDS.courA}/reset-lock`, {
+      method: "POST",
+      token: "tok-admin",
+    });
+    assert.equal(reset.status, 200);
+    assert.equal(reset.body.suspendedUntil, null);
+
+    const logs = await pool.query(
+      `SELECT action FROM public.audit_logs
+       WHERE action IN ('DISPUTE_RESOLVED', 'COURIER_BREACH_RECORDED', 'COURIER_DEBT_SETTLED', 'COURIER_LOCK_RESET')`
+    );
+    assert.equal(logs.rows.length, 4);
+  });
+
+  it("19. Payment auth (Payme & Click), duplicate webhook idempotency, refund & concurrent payout protection", async () => {
+    const prevPayme = process.env.PAYME_TEST_KEY;
+    const prevClick = process.env.CLICK_TEST_SECRET;
+    process.env.PAYME_TEST_KEY = "sandbox_payme_key_ci";
+    process.env.CLICK_TEST_SECRET = "sandbox_click_secret_ci";
+
+    try {
+      // Create a fresh order to test webhooks, refund & payout
+      const ordRes = await req(srv.url, "/api/orders", {
+        method: "POST",
+        token: "tok-stud-a",
+        body: JSON.stringify({ batchId: batchAId, quantity: 1, idempotencyKey: "pay-test-ord-1" }),
+      });
+      assert.equal(ordRes.status, 201);
+      const ordCode = String(ordRes.body.orderCode);
+      const ordId = String(ordRes.body.id);
+      const amount = Number(ordRes.body.totalPaidUsd);
+
+      // Payme unauthenticated -> 401
+      const badPayme = await req(srv.url, "/api/payments/payme/webhook", {
+        method: "POST",
+        body: JSON.stringify({
+          id: 1,
+          method: "PerformTransaction",
+          params: { id: "PM-TX-1", amount, account: { order_code: ordCode } },
+        }),
+      });
+      assert.equal(badPayme.status, 401);
+
+      // Payme valid Basic Auth -> 200 & duplicate returns idempotentReplay: true
+      const basicAuth = `Basic ${Buffer.from("Paycom:sandbox_payme_key_ci").toString("base64")}`;
+      const okPayme = await req(srv.url, "/api/payments/payme/webhook", {
+        method: "POST",
+        headers: { Authorization: basicAuth },
+        body: JSON.stringify({
+          id: 2,
+          method: "PerformTransaction",
+          params: { id: "PM-TX-1", amount, account: { order_code: ordCode } },
+        }),
+      });
+      assert.equal(okPayme.status, 200);
+      assert.equal((okPayme.body.result as { idempotentReplay: boolean }).idempotentReplay, false);
+
+      const dupPayme = await req(srv.url, "/api/payments/payme/webhook", {
+        method: "POST",
+        headers: { Authorization: basicAuth },
+        body: JSON.stringify({
+          id: 3,
+          method: "PerformTransaction",
+          params: { id: "PM-TX-1", amount, account: { order_code: ordCode } },
+        }),
+      });
+      assert.equal(dupPayme.status, 200);
+      assert.equal((dupPayme.body.result as { idempotentReplay: boolean }).idempotentReplay, true);
+
+      // Click invalid signature -> 403
+      const badClick = await req(srv.url, "/api/payments/click/webhook", {
+        method: "POST",
+        body: JSON.stringify({
+          click_trans_id: "CLK-TX-1",
+          service_id: "123",
+          merchant_trans_id: ordCode,
+          amount,
+          action: 1,
+          sign_time: "2026-12-25 12:00:00",
+          sign_string: "deadbeef",
+        }),
+      });
+      assert.equal(badClick.status, 403);
+
+      // Click valid MD5 signature -> 200 & duplicate -> idempotentReplay: true
+      const signTime = "2026-12-25 12:00:00";
+      const validMd5 = crypto
+        .createHash("md5")
+        .update(`CLK-TX-1123sandbox_click_secret_ci${ordCode}${amount}1${signTime}`)
+        .digest("hex");
+      const okClick = await req(srv.url, "/api/payments/click/webhook", {
+        method: "POST",
+        body: JSON.stringify({
+          click_trans_id: "CLK-TX-1",
+          service_id: "123",
+          merchant_trans_id: ordCode,
+          amount,
+          action: 1,
+          sign_time: signTime,
+          sign_string: validMd5,
+        }),
+      });
+      assert.equal(okClick.status, 200);
+      assert.equal(okClick.body.idempotentReplay, false);
+
+      const dupClick = await req(srv.url, "/api/payments/click/webhook", {
+        method: "POST",
+        body: JSON.stringify({
+          click_trans_id: "CLK-TX-1",
+          service_id: "123",
+          merchant_trans_id: ordCode,
+          amount,
+          action: 1,
+          sign_time: signTime,
+          sign_string: validMd5,
+        }),
+      });
+      assert.equal(dupClick.status, 200);
+      assert.equal(dupClick.body.idempotentReplay, true);
+
+      // Partial refund + over-refund guard (409)
+      const partRefund = await req(srv.url, `/api/payments/${ordId}/refund`, {
+        method: "POST",
+        token: "tok-admin",
+        headers: { "Idempotency-Key": "ref-part-1" },
+        body: JSON.stringify({ reason: "Partial goodwill", amountUsd: 0.5 }),
+      });
+      assert.equal(partRefund.status, 200);
+
+      const overRefund = await req(srv.url, `/api/payments/${ordId}/refund`, {
+        method: "POST",
+        token: "tok-admin",
+        body: JSON.stringify({ reason: "Too much", amountUsd: amount + 10 }),
+      });
+      assert.equal(overRefund.status, 409);
+
+      // Concurrent Sunday payout protection: 2 parallel calls -> strictly [200, 409]
+      const [pay1, pay2] = await Promise.all([
+        req(srv.url, "/api/payments/payouts/run-sunday", {
+          method: "POST",
+          token: "tok-admin",
+          headers: { "Idempotency-Key": "payout-race-a" },
+        }),
+        req(srv.url, "/api/payments/payouts/run-sunday", {
+          method: "POST",
+          token: "tok-admin",
+          headers: { "Idempotency-Key": "payout-race-b" },
+        }),
+      ]);
+      assert.deepEqual([pay1.status, pay2.status].sort(), [200, 409]);
+
+      // Replaying the winning payout idempotency key returns idempotentReplay: true
+      const winKey = pay1.status === 200 ? "payout-race-a" : "payout-race-b";
+      const replayPayout = await req(srv.url, "/api/payments/payouts/run-sunday", {
+        method: "POST",
+        token: "tok-admin",
+        headers: { "Idempotency-Key": winKey },
+      });
+      assert.equal(replayPayout.status, 200);
+      assert.equal(replayPayout.body.idempotentReplay, true);
+    } finally {
+      if (prevPayme !== undefined) process.env.PAYME_TEST_KEY = prevPayme;
+      else delete process.env.PAYME_TEST_KEY;
+      if (prevClick !== undefined) process.env.CLICK_TEST_SECRET = prevClick;
+      else delete process.env.CLICK_TEST_SECRET;
+    }
   });
 });

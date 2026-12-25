@@ -75,3 +75,24 @@ jobs:
       - run: npm run lint
       - run: npx tsc --noEmit
       - run: npm run build
+
+  dependency-audit:
+    name: Dependency Security Audit (npm audit --json)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Audit voice-server dependencies
+        working-directory: voice-server
+        run: |
+          npm install --package-lock-only
+          npm audit --json > audit-voice.json || true
+          node -e "const r=require('./audit-voice.json'); const m=r.metadata?.vulnerabilities||{}; console.log('voice-server vulnerabilities:', JSON.stringify(m)); for (const [k,v] of Object.entries(r.vulnerabilities||{})) { if (['high','critical'].includes(v.severity)) console.log('HIGH/CRIT:', k, v.severity, v.range, v.fixAvailable); }"
+      - name: Audit web dependencies
+        working-directory: web
+        run: |
+          npm install --package-lock-only
+          npm audit --json > audit-web.json || true
+          node -e "const r=require('./audit-web.json'); const m=r.metadata?.vulnerabilities||{}; console.log('web vulnerabilities:', JSON.stringify(m)); for (const [k,v] of Object.entries(r.vulnerabilities||{})) { if (['high','critical'].includes(v.severity)) console.log('HIGH/CRIT:', k, v.severity, v.range, v.fixAvailable); }"

@@ -1,6 +1,9 @@
 import "dotenv/config";
 import { config } from "./config.js";
+import { assertProductionDatabaseConfigured } from "./db/pool.js";
 import { createApp } from "./app.js";
+
+assertProductionDatabaseConfigured();
 
 const { server } = createApp();
 

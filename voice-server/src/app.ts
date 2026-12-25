@@ -4,7 +4,7 @@ import cors from "cors";
 import { WebSocketServer, WebSocket } from "ws";
 import { config } from "./config.js";
 import { store } from "./store.js";
-import { isPgConfigured } from "./db/pool.js";
+import { assertProductionDatabaseConfigured, isPgConfigured } from "./db/pool.js";
 import { pgRepo } from "./db/repository.js";
 import { runVoiceTurn } from "./geminiTools.js";
 import { createApiRouter } from "./routes/api.js";
@@ -27,6 +27,8 @@ export interface CreateAppOptions {
 }
 
 export function createApp(options?: CreateAppOptions) {
+  assertProductionDatabaseConfigured();
+
   if (options?.tokenVerifier) {
     setTokenVerifierForTest(options.tokenVerifier);
   }

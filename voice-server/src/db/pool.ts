@@ -1,5 +1,5 @@
 import { Pool, PoolClient } from "pg";
-import { config } from "../config.js";
+import { config, isProductionEnv } from "../config.js";
 
 let activePool: Pool | null = null;
 
@@ -11,7 +11,7 @@ function shouldUseSsl(connectionString: string): boolean {
 
 export function getDbPool(): Pool | null {
   if (activePool) return activePool;
-  const connStr = config.db.databaseUrl;
+  const connStr = (process.env.DATABASE_URL ?? config.db.databaseUrl ?? "").trim();
   if (!connStr) return null;
   activePool = new Pool({
     connectionString: connStr,
@@ -28,7 +28,15 @@ export function setDbPoolForTest(pool: Pool | null): void {
 }
 
 export function isPgConfigured(): boolean {
-  return Boolean(activePool || config.db.isConfigured);
+  return Boolean(activePool || (process.env.DATABASE_URL ?? config.db.databaseUrl ?? "").trim());
+}
+
+export function assertProductionDatabaseConfigured(): void {
+  if (isProductionEnv() && !isPgConfigured()) {
+    throw new Error(
+      "FATAL: DATABASE_URL is required in production. In-memory fallback is disabled."
+    );
+  }
 }
 
 export async function closeDbPool(): Promise<void> {

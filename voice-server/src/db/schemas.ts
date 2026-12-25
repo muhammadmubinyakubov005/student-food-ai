@@ -92,6 +92,26 @@ export const disputeResolveSchema = z.object({
   note: z.string().trim().max(300).optional(),
 });
 
+export const adminUpdateStudentIdSchema = z.object({
+  studentIdCode: z
+    .string()
+    .trim()
+    .min(3)
+    .max(64)
+    .regex(/^[A-Za-z0-9._-]+$/, "Student ID faqat harf, raqam, '-', '_' yoki '.' bo'lishi mumkin."),
+  note: z.string().trim().max(240).optional(),
+});
+
+export const courierBreachSchema = z.object({
+  debtUsd: z.coerce.number().positive().max(1000).default(4.5),
+  reason: z.string().trim().max(240).optional(),
+});
+
+export const refundOrderSchema = z.object({
+  reason: z.string().trim().min(2).max(240).default("Admin refund issued"),
+  amountUsd: z.coerce.number().positive().max(1000).optional(),
+});
+
 export function parseWithZod<S extends z.ZodTypeAny>(
   schema: S,
   input: unknown

@@ -38,6 +38,7 @@ CREATE POLICY "students_self_insert"
 -- Intentionally preserves:
 -- - delivery_pin column-level revocation from Migration 005
 -- - audit_logs write revocation and immutability trigger
+-- - idempotency_keys table and deny-by-default privileges
 -- - all added columns & unique indexes (zero data loss)
 
 COMMIT;

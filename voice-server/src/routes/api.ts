@@ -3,7 +3,10 @@ import { config } from "../config.js";
 import { HttpError, store } from "../store.js";
 import { isPgConfigured } from "../db/pool.js";
 import { pgRepo } from "../db/repository.js";
+import { isProductionEnv } from "../config.js";
 import {
+  adminUpdateStudentIdSchema,
+  courierBreachSchema,
   createOrderSchema,
   deliverPinSchema,
   disputeResolveSchema,
@@ -456,6 +459,22 @@ export function createApiRouter(
     const actor = await resolveActorFromRequest(req);
     try {
       const courierId = String(req.params.id ?? "");
+      if (isPgConfigured()) {
+        const parsed = parseWithZod(courierBreachSchema, req.body ?? {});
+        const courier = await pgRepo.simulateCourierBreach(
+          actor,
+          courierId,
+          parsed.debtUsd,
+          parsed.reason
+        );
+        broadcastState();
+        res.json({ ...courier, state: await snapshotFor(actor) });
+        return;
+      }
+      if (isProductionEnv()) {
+        res.status(503).json({ error: "DATABASE_URL required in production.", code: "DB_REQUIRED" });
+        return;
+      }
       const debtUsd = Number(req.body?.debtUsd ?? 4.5);
       const courier = store.simulateCourierBreach(courierId, Number.isFinite(debtUsd) ? debtUsd : 4.5);
       broadcastState();
@@ -469,6 +488,16 @@ export function createApiRouter(
     const actor = await resolveActorFromRequest(req);
     try {
       const courierId = String(req.params.id ?? "");
+      if (isPgConfigured()) {
+        const courier = await pgRepo.payCourierDebt(actor, courierId);
+        broadcastState();
+        res.json({ ...courier, state: await snapshotFor(actor) });
+        return;
+      }
+      if (isProductionEnv()) {
+        res.status(503).json({ error: "DATABASE_URL required in production.", code: "DB_REQUIRED" });
+        return;
+      }
       const courier = store.payCourierDebt(courierId);
       broadcastState();
       res.json({ ...courier, state: await snapshotFor(actor) });
@@ -481,6 +510,16 @@ export function createApiRouter(
     const actor = await resolveActorFromRequest(req);
     try {
       const courierId = String(req.params.id ?? "");
+      if (isPgConfigured()) {
+        const courier = await pgRepo.resetCourierLock(actor, courierId);
+        broadcastState();
+        res.json({ ...courier, state: await snapshotFor(actor) });
+        return;
+      }
+      if (isProductionEnv()) {
+        res.status(503).json({ error: "DATABASE_URL required in production.", code: "DB_REQUIRED" });
+        return;
+      }
       const courier = store.resetCourierLock(courierId);
       broadcastState();
       res.json({ ...courier, state: await snapshotFor(actor) });
@@ -495,12 +534,45 @@ export function createApiRouter(
   router.post("/api/disputes/:id/resolve", requireAdminAuth, async (req, res) => {
     const actor = await resolveActorFromRequest(req);
     try {
+      const disputeId = String(req.params.id ?? "");
       const parsed = parseWithZod(disputeResolveSchema, req.body);
-      const dispute = store.resolveDispute(String(req.params.id ?? ""), parsed.decision);
+      if (isPgConfigured()) {
+        const dispute = await pgRepo.resolveDispute(actor, disputeId, parsed.decision, parsed.note);
+        broadcastState();
+        res.json({ ...dispute, state: await snapshotFor(actor) });
+        return;
+      }
+      if (isProductionEnv()) {
+        res.status(503).json({ error: "DATABASE_URL required in production.", code: "DB_REQUIRED" });
+        return;
+      }
+      const dispute = store.resolveDispute(disputeId, parsed.decision);
       broadcastState();
       res.json({ ...dispute, state: await snapshotFor(actor) });
     } catch (err) {
       sendError(res, err, "Could not resolve dispute");
+    }
+  });
+
+  router.post("/api/admin/students/:id/student-id", requireAdminAuth, async (req, res) => {
+    const actor = await resolveActorFromRequest(req);
+    try {
+      if (!isPgConfigured()) {
+        res.status(503).json({ error: "DATABASE_URL required.", code: "DB_REQUIRED" });
+        return;
+      }
+      const studentId = String(req.params.id ?? "");
+      const parsed = parseWithZod(adminUpdateStudentIdSchema, req.body);
+      const updated = await pgRepo.adminUpdateStudentId(
+        actor,
+        studentId,
+        parsed.studentIdCode,
+        parsed.note
+      );
+      broadcastState();
+      res.json({ ...updated, state: await snapshotFor(actor) });
+    } catch (err) {
+      sendError(res, err, "Could not update Student ID");
     }
   });
 

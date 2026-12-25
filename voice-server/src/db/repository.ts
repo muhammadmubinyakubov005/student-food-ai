@@ -179,6 +179,30 @@ export class PgMarketplaceRepository {
         const userId = await this.ensureUserId(client, actor);
         const normId = input.studentIdCode.trim().toUpperCase();
 
+        // Lock existing student row to prevent verified Student ID tampering
+        const existingRes = await client.query<{
+          id: string;
+          verification_state: string;
+          student_id_code: string;
+        }>(
+          `SELECT id, verification_state, student_id_code
+           FROM public.students
+           WHERE user_id = $1
+           FOR UPDATE`,
+          [userId]
+        );
+        if (
+          existingRes.rows.length > 0 &&
+          existingRes.rows[0].verification_state === "verified" &&
+          actor.role !== "admin"
+        ) {
+          throw new HttpError(
+            403,
+            "VERIFIED_STUDENT_ID_LOCKED",
+            "Tasdiqlangan Student ID raqamini o'zgartirib bo'lmaydi. O'zgartirish uchun admin bilan bog'laning."
+          );
+        }
+
         // Enforce global case-insensitive uniqueness excluding this user's own row
         const dup = await client.query<{ id: string }>(
           `SELECT id FROM public.students
@@ -295,6 +319,634 @@ export class PgMarketplaceRepository {
           status: st.verification_state as string,
           verifiedAt: (st.verified_at as Date).toISOString(),
         };
+      });
+    } catch (err) {
+      mapPgError(err);
+    }
+  }
+
+  async adminUpdateStudentId(
+    adminActor: AuthActor,
+    studentId: string,
+    newStudentIdCode: string,
+    note?: string
+  ) {
+    if (adminActor.role !== "admin") {
+      throw new HttpError(403, "ADMIN_REQUIRED", "Faqat admin Student ID ni o'zgartira oladi.");
+    }
+    try {
+      return await withTransaction(async (client) => {
+        const adminUserId =
+          adminActor.userId && isUuid(adminActor.userId) ? adminActor.userId : null;
+        const normId = newStudentIdCode.trim().toUpperCase();
+        const found = await client.query<{ id: string; user_id: string; student_id_code: string }>(
+          `SELECT id, user_id, student_id_code FROM public.students WHERE id = $1 FOR UPDATE`,
+          [studentId]
+        );
+        if (found.rows.length === 0) {
+          throw new HttpError(404, "STUDENT_NOT_FOUND", "Talaba topilmadi.");
+        }
+        const dup = await client.query(
+          `SELECT id FROM public.students WHERE UPPER(BTRIM(student_id_code)) = $1 AND id <> $2 LIMIT 1`,
+          [normId, studentId]
+        );
+        if (dup.rows.length > 0) {
+          throw new HttpError(409, "DUPLICATE_STUDENT_ID", "Bu Student ID boshqa talabaga biriktirilgan.");
+        }
+        const oldCode = found.rows[0].student_id_code;
+        await client.query(`UPDATE public.students SET student_id_code = $2 WHERE id = $1`, [
+          studentId,
+          normId,
+        ]);
+        await insertAudit(client, {
+          actorUserId: adminUserId,
+          entityType: "student",
+          entityId: studentId,
+          action: "ADMIN_STUDENT_ID_UPDATED",
+          payload: { oldCodeLast4: oldCode.slice(-4), newCodeLast4: normId.slice(-4), note: note ?? null },
+        });
+        return { id: studentId, studentIdCode: normId };
+      });
+    } catch (err) {
+      mapPgError(err);
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // DISPUTES & COURIER ADMIN OPERATIONS (POSTGRESQL + AUDIT LOGS)
+  // --------------------------------------------------------------------------
+  async resolveDispute(
+    adminActor: AuthActor,
+    disputeId: string,
+    decision: "dismiss" | "approve_appeal" | "uphold",
+    note?: string
+  ) {
+    if (adminActor.role !== "admin") {
+      throw new HttpError(403, "ADMIN_REQUIRED", "Faqat admin nizolarni hal qila oladi.");
+    }
+    try {
+      return await withTransaction(async (client) => {
+        const adminUserId =
+          adminActor.userId && isUuid(adminActor.userId) ? adminActor.userId : null;
+        const found = await client.query(
+          `SELECT * FROM public.complaints WHERE id = $1 FOR UPDATE`,
+          [disputeId]
+        );
+        if (found.rows.length === 0) {
+          throw new HttpError(404, "DISPUTE_NOT_FOUND", "Shikoyat topilmadi.");
+        }
+        const status = decision === "uphold" ? "upheld" : "dismissed";
+        const appealState = decision === "approve_appeal" ? "approved" : decision === "uphold" ? "rejected" : "none";
+        const updated = await client.query(
+          `UPDATE public.complaints
+           SET status = $2,
+               appeal_state = $3::public.appeal_status,
+               reviewed_by_admin = $4,
+               resolution_note = $5,
+               resolved_at = NOW()
+           WHERE id = $1
+           RETURNING id, order_id, status, appeal_state, resolution_note, resolved_at`,
+          [disputeId, status, appealState, adminUserId, note?.trim() ?? null]
+        );
+        await insertAudit(client, {
+          actorUserId: adminUserId,
+          entityType: "complaint",
+          entityId: disputeId,
+          action: "DISPUTE_RESOLVED",
+          payload: { decision, status, appealState, note: note?.trim() ?? null },
+        });
+        const row = updated.rows[0];
+        return {
+          id: row.id as string,
+          orderId: row.order_id as string,
+          status: row.status as string,
+          appealState: row.appeal_state as string,
+          resolutionNote: (row.resolution_note as string | null) ?? null,
+          resolvedAt: (row.resolved_at as Date).toISOString(),
+        };
+      });
+    } catch (err) {
+      mapPgError(err);
+    }
+  }
+
+  async simulateCourierBreach(
+    adminActor: AuthActor,
+    courierId: string,
+    debtUsd: number,
+    reason?: string
+  ) {
+    if (adminActor.role !== "admin") {
+      throw new HttpError(403, "ADMIN_REQUIRED", "Admin huquqi talab qilinadi.");
+    }
+    try {
+      return await withTransaction(async (client) => {
+        const adminUserId =
+          adminActor.userId && isUuid(adminActor.userId) ? adminActor.userId : null;
+        const found = await client.query<{ id: string; user_id: string }>(
+          `SELECT id, user_id FROM public.couriers WHERE id = $1 FOR UPDATE`,
+          [courierId]
+        );
+        if (found.rows.length === 0) {
+          throw new HttpError(404, "COURIER_NOT_FOUND", "Kuryer topilmadi.");
+        }
+        const safeDebt = Math.max(0.01, Math.min(1000, Number(debtUsd.toFixed(2))));
+        await client.query(`UPDATE public.couriers SET is_online = FALSE WHERE id = $1`, [courierId]);
+        const updatedUser = await client.query(
+          `UPDATE public.users
+           SET unpaid_debt = unpaid_debt + $2,
+               suspended_until = NOW() + INTERVAL '180 days',
+               suspension_reason = $3,
+               updated_at = NOW()
+           WHERE id = $1
+           RETURNING unpaid_debt, suspended_until`,
+          [found.rows[0].user_id, safeDebt, reason?.trim() || "Policy breach recorded by admin"]
+        );
+        await insertAudit(client, {
+          actorUserId: adminUserId,
+          entityType: "courier",
+          entityId: courierId,
+          action: "COURIER_BREACH_RECORDED",
+          payload: { addedDebtUsd: safeDebt, totalDebtUsd: Number(updatedUser.rows[0].unpaid_debt) },
+        });
+        return {
+          id: courierId,
+          isOnline: false,
+          unpaidDebtUsd: Number(updatedUser.rows[0].unpaid_debt),
+          suspendedUntil: (updatedUser.rows[0].suspended_until as Date).toISOString(),
+        };
+      });
+    } catch (err) {
+      mapPgError(err);
+    }
+  }
+
+  async payCourierDebt(adminActor: AuthActor, courierId: string) {
+    if (adminActor.role !== "admin") {
+      throw new HttpError(403, "ADMIN_REQUIRED", "Admin huquqi talab qilinadi.");
+    }
+    try {
+      return await withTransaction(async (client) => {
+        const adminUserId =
+          adminActor.userId && isUuid(adminActor.userId) ? adminActor.userId : null;
+        const found = await client.query<{ id: string; user_id: string; unpaid_debt: string }>(
+          `SELECT c.id, c.user_id, u.unpaid_debt
+           FROM public.couriers c
+           JOIN public.users u ON u.id = c.user_id
+           WHERE c.id = $1
+           FOR UPDATE OF u`,
+          [courierId]
+        );
+        if (found.rows.length === 0) {
+          throw new HttpError(404, "COURIER_NOT_FOUND", "Kuryer topilmadi.");
+        }
+        const paid = Number(found.rows[0].unpaid_debt);
+        await client.query(
+          `UPDATE public.users SET unpaid_debt = 0, updated_at = NOW() WHERE id = $1`,
+          [found.rows[0].user_id]
+        );
+        if (paid > 0) {
+          await client.query(
+            `INSERT INTO public.transactions (user_id, tx_type, amount_usd, direction, note)
+             VALUES ($1, 'courier_debt_settlement', $2, 'credit', 'Debt settled by admin')`,
+            [found.rows[0].user_id, paid]
+          );
+        }
+        await insertAudit(client, {
+          actorUserId: adminUserId,
+          entityType: "courier",
+          entityId: courierId,
+          action: "COURIER_DEBT_SETTLED",
+          payload: { settledUsd: paid },
+        });
+        return { id: courierId, unpaidDebtUsd: 0, settledUsd: paid };
+      });
+    } catch (err) {
+      mapPgError(err);
+    }
+  }
+
+  async resetCourierLock(adminActor: AuthActor, courierId: string) {
+    if (adminActor.role !== "admin") {
+      throw new HttpError(403, "ADMIN_REQUIRED", "Admin huquqi talab qilinadi.");
+    }
+    try {
+      return await withTransaction(async (client) => {
+        const adminUserId =
+          adminActor.userId && isUuid(adminActor.userId) ? adminActor.userId : null;
+        const found = await client.query<{ id: string; user_id: string }>(
+          `SELECT id, user_id FROM public.couriers WHERE id = $1 FOR UPDATE`,
+          [courierId]
+        );
+        if (found.rows.length === 0) {
+          throw new HttpError(404, "COURIER_NOT_FOUND", "Kuryer topilmadi.");
+        }
+        await client.query(
+          `UPDATE public.users
+           SET unpaid_debt = 0,
+               suspended_until = NULL,
+               suspension_reason = NULL,
+               updated_at = NOW()
+           WHERE id = $1`,
+          [found.rows[0].user_id]
+        );
+        await insertAudit(client, {
+          actorUserId: adminUserId,
+          entityType: "courier",
+          entityId: courierId,
+          action: "COURIER_LOCK_RESET",
+          payload: {},
+        });
+        return { id: courierId, unpaidDebtUsd: 0, suspendedUntil: null };
+      });
+    } catch (err) {
+      mapPgError(err);
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // PERSISTENT IDEMPOTENCY, PAYMENTS, REFUNDS, PAYOUTS & GATEWAY WEBHOOKS
+  // --------------------------------------------------------------------------
+  private async readIdem(
+    client: PoolClient,
+    key: string
+  ): Promise<{ status: number; body: Record<string, unknown> } | null> {
+    if (!key) return null;
+    const { rows } = await client.query<{ response_status: number; response_body: Record<string, unknown> }>(
+      `SELECT response_status, response_body FROM public.idempotency_keys WHERE key = $1 LIMIT 1`,
+      [key]
+    );
+    if (rows.length === 0) return null;
+    return { status: rows[0].response_status, body: rows[0].response_body };
+  }
+
+  private async saveIdem(
+    client: PoolClient,
+    key: string,
+    scope: string,
+    status: number,
+    body: Record<string, unknown>
+  ): Promise<void> {
+    if (!key) return;
+    await client.query(
+      `INSERT INTO public.idempotency_keys (key, scope, response_status, response_body)
+       VALUES ($1, $2, $3, $4::jsonb)
+       ON CONFLICT (key) DO NOTHING`,
+      [key, scope, status, JSON.stringify(body)]
+    );
+  }
+
+  async getPaymentsSummary() {
+    const pool = getDbPool();
+    if (!pool) throw new HttpError(503, "DB_UNAVAILABLE", "Database unavailable");
+    const [payRes, payoutRes] = await Promise.all([
+      pool.query(
+        `SELECT p.*, o.order_code, o.restaurant_id
+         FROM public.payments p
+         JOIN public.orders o ON o.id = p.order_id
+         ORDER BY p.created_at DESC
+         LIMIT 200`
+      ),
+      pool.query(`SELECT * FROM public.payouts ORDER BY created_at DESC LIMIT 50`),
+    ]);
+    const unsettledPendingUsd = payRes.rows
+      .filter((p) => p.status !== "refunded" && !p.payout_batch_id)
+      .reduce((acc, p) => acc + Math.max(0, Number(p.amount_usd) - Number(p.refunded_amount_usd ?? 0)), 0);
+    return {
+      payments: payRes.rows.map((p) => ({
+        id: p.id as string,
+        orderId: p.order_id as string,
+        orderCode: p.order_code as string,
+        provider: p.provider as string,
+        providerTxId: (p.provider_tx_id as string | null) ?? "",
+        grossAmountUsd: Number(p.amount_usd),
+        refundedAmountUsd: Number(p.refunded_amount_usd ?? 0),
+        payoutBatchId: (p.payout_batch_id as string | null) ?? null,
+        webhookVerified: Boolean(p.webhook_verified),
+        status: p.status as string,
+        createdAt: (p.created_at as Date).toISOString(),
+      })),
+      payouts: payoutRes.rows.map((b) => ({
+        id: b.id as string,
+        totalNetPayoutUsd: Number(b.net_amount_usd),
+        status: b.status as string,
+        scheduledFor: (b.scheduled_for as Date).toISOString(),
+        paidAt: b.paid_at ? (b.paid_at as Date).toISOString() : null,
+      })),
+      unsettledPendingUsd: Math.round(unsettledPendingUsd * 100) / 100,
+    };
+  }
+
+  async refundOrder(
+    adminActor: AuthActor,
+    orderIdOrCode: string,
+    reason: string,
+    amountUsd?: number,
+    idempotencyKey?: string
+  ) {
+    if (adminActor.role !== "admin") {
+      throw new HttpError(403, "ADMIN_REQUIRED", "Admin huquqi talab qilinadi.");
+    }
+    try {
+      return await withTransaction(async (client) => {
+        const scopedKey = idempotencyKey ? `refund:${orderIdOrCode}:${idempotencyKey}` : "";
+        if (scopedKey) {
+          const cached = await this.readIdem(client, scopedKey);
+          if (cached) return { ...cached.body, idempotentReplay: true };
+        }
+        const adminUserId =
+          adminActor.userId && isUuid(adminActor.userId) ? adminActor.userId : null;
+
+        const ordRes = await client.query(
+          `SELECT * FROM public.orders WHERE id::text = $1 OR order_code = $1 FOR UPDATE`,
+          [orderIdOrCode]
+        );
+        if (ordRes.rows.length === 0) {
+          throw new HttpError(404, "ORDER_NOT_FOUND", "Buyurtma topilmadi.");
+        }
+        const ord = ordRes.rows[0];
+        const payRes = await client.query(
+          `SELECT * FROM public.payments WHERE order_id = $1 FOR UPDATE`,
+          [ord.id]
+        );
+        if (payRes.rows.length === 0) {
+          throw new HttpError(404, "PAYMENT_NOT_FOUND", "To'lov yozuvi topilmadi.");
+        }
+        const pay = payRes.rows[0];
+        const gross = Number(pay.amount_usd);
+        const alreadyRefunded = Number(pay.refunded_amount_usd ?? 0);
+        const remaining = Math.round((gross - alreadyRefunded) * 100) / 100;
+        if (remaining <= 0 || pay.status === "refunded") {
+          throw new HttpError(409, "ALREADY_REFUNDED", "Bu buyurtma allaqachon to'liq qaytarilgan.");
+        }
+
+        const refundAmt =
+          amountUsd !== undefined ? Math.round(amountUsd * 100) / 100 : remaining;
+        if (refundAmt <= 0 || refundAmt > remaining + 0.001) {
+          throw new HttpError(
+            409,
+            "REFUND_EXCEEDS_PAID",
+            `Qaytarish summasi qolgan to'lovdan ($${remaining.toFixed(2)}) oshmasligi kerak.`
+          );
+        }
+
+        const newTotalRefunded = Math.round((alreadyRefunded + refundAmt) * 100) / 100;
+        const isFull = newTotalRefunded >= gross - 0.001;
+
+        await client.query(
+          `INSERT INTO public.refunds (order_id, payment_id, amount_usd, reason, status, approved_by_admin)
+           VALUES ($1, $2, $3, $4, 'completed', $5)`,
+          [ord.id, pay.id, refundAmt, reason, adminUserId]
+        );
+        await client.query(
+          `UPDATE public.payments
+           SET refunded_amount_usd = $2,
+               status = CASE WHEN $3 THEN 'refunded' ELSE status END,
+               updated_at = NOW()
+           WHERE id = $1`,
+          [pay.id, newTotalRefunded, isFull]
+        );
+        if (isFull && ord.status !== "refunded" && ord.status !== "cancelled") {
+          if (["delivered", "disputed"].includes(String(ord.status))) {
+            await client.query(
+              `UPDATE public.orders SET status = 'refunded'::public.order_status, escrow_state = 'refunded'::public.escrow_status WHERE id = $1`,
+              [ord.id]
+            );
+          } else {
+            await client.query(
+              `UPDATE public.orders SET escrow_state = 'refunded'::public.escrow_status WHERE id = $1`,
+              [ord.id]
+            );
+          }
+        }
+        await client.query(
+          `INSERT INTO public.transactions (user_id, restaurant_id, order_id, tx_type, amount_usd, direction, note)
+           VALUES ($1, $2, $3, 'admin_refund', $4, 'debit', $5)`,
+          [adminUserId, ord.restaurant_id, ord.id, refundAmt, reason]
+        );
+        await insertAudit(client, {
+          actorUserId: adminUserId,
+          entityType: "order",
+          entityId: ord.id as string,
+          action: isFull ? "ORDER_REFUNDED" : "ORDER_PARTIAL_REFUND",
+          payload: { orderCode: ord.order_code, refundAmt, newTotalRefunded, reason },
+        });
+
+        const result = {
+          id: ord.id as string,
+          orderCode: ord.order_code as string,
+          refundedAmountUsd: newTotalRefunded,
+          status: isFull ? "refunded" : String(ord.status),
+          idempotentReplay: false,
+        };
+        if (scopedKey) {
+          await this.saveIdem(client, scopedKey, "refund", 200, result);
+        }
+        return result;
+      });
+    } catch (err) {
+      mapPgError(err);
+    }
+  }
+
+  async executeSundayPayout(adminActor: AuthActor, idempotencyKey?: string) {
+    if (adminActor.role !== "admin") {
+      throw new HttpError(403, "ADMIN_REQUIRED", "Admin huquqi talab qilinadi.");
+    }
+    try {
+      return await withTransaction(async (client) => {
+        // Advisory lock serializes concurrent payout executions strictly
+        await client.query(`SELECT pg_advisory_xact_lock(7741001)`);
+
+        const scopedKey = idempotencyKey ? `payout:${idempotencyKey}` : "";
+        if (scopedKey) {
+          const cached = await this.readIdem(client, scopedKey);
+          if (cached) return { ...cached.body, idempotentReplay: true };
+        }
+        const adminUserId =
+          adminActor.userId && isUuid(adminActor.userId) ? adminActor.userId : null;
+
+        const unsettled = await client.query<{
+          id: string;
+          amount_usd: string;
+          refunded_amount_usd: string;
+        }>(
+          `SELECT id, amount_usd, refunded_amount_usd
+           FROM public.payments
+           WHERE status <> 'refunded' AND payout_batch_id IS NULL
+           FOR UPDATE`
+        );
+        const totalNet = Math.round(
+          unsettled.rows.reduce(
+            (sum, p) => sum + Math.max(0, Number(p.amount_usd) - Number(p.refunded_amount_usd ?? 0)),
+            0
+          ) * 100
+        ) / 100;
+
+        if (unsettled.rows.length === 0 || totalNet <= 0) {
+          throw new HttpError(
+            409,
+            "NO_UNSETTLED_PAYOUT",
+            "Hisob-kitob uchun kutilayotgan balans mavjud emas."
+          );
+        }
+
+        const payoutRes = await client.query(
+          `INSERT INTO public.payouts (
+             recipient_type, period_start, period_end,
+             gross_amount_usd, commission_usd, net_amount_usd,
+             status, scheduled_for, paid_at
+           )
+           VALUES (
+             'restaurant', CURRENT_DATE - 7, CURRENT_DATE,
+             $1, 0, $1, 'executed', NOW(), NOW()
+           )
+           RETURNING *`,
+          [totalNet]
+        );
+        const payout = payoutRes.rows[0];
+        const payIds = unsettled.rows.map((r) => r.id);
+        await client.query(
+          `UPDATE public.payments
+           SET payout_batch_id = $2, updated_at = NOW()
+           WHERE id = ANY($1::uuid[])`,
+          [payIds, payout.id]
+        );
+        await insertAudit(client, {
+          actorUserId: adminUserId,
+          entityType: "payout",
+          entityId: payout.id as string,
+          action: "SUNDAY_PAYOUT_EXECUTED",
+          payload: { paymentCount: payIds.length, totalNetPayoutUsd: totalNet },
+        });
+
+        const result = {
+          payout: {
+            id: payout.id as string,
+            totalNetPayoutUsd: totalNet,
+            paymentCount: payIds.length,
+            status: "executed",
+          },
+          idempotentReplay: false,
+        };
+        if (scopedKey) {
+          await this.saveIdem(client, scopedKey, "payout", 200, result);
+        }
+        return result;
+      });
+    } catch (err) {
+      mapPgError(err);
+    }
+  }
+
+  async processGatewayWebhook(
+    provider: "payme" | "click",
+    payload: { orderCode: string; action: "confirm" | "cancel"; txId: string; amountUsd?: number }
+  ) {
+    try {
+      return await withTransaction(async (client) => {
+        const cleanOrderCode = payload.orderCode.trim();
+        const cleanTxId = payload.txId.trim();
+        if (!cleanOrderCode || !cleanTxId) {
+          throw new HttpError(400, "INVALID_WEBHOOK_PAYLOAD", "orderCode and txId are required.");
+        }
+
+        const idemKey = `webhook:${provider}:${cleanTxId}:${payload.action}`;
+        const cached = await this.readIdem(client, idemKey);
+        if (cached) {
+          return { ...(cached.body as Record<string, unknown>), idempotentReplay: true };
+        }
+
+        const ordRes = await client.query(
+          `SELECT * FROM public.orders WHERE order_code = $1 OR id::text = $1 FOR UPDATE`,
+          [cleanOrderCode]
+        );
+        if (ordRes.rows.length === 0) {
+          throw new HttpError(404, "ORDER_NOT_FOUND", `Buyurtma topilmadi: ${cleanOrderCode}`);
+        }
+        const ord = ordRes.rows[0];
+        const expectedAmount = Number(ord.total_paid_usd);
+        if (
+          payload.amountUsd !== undefined &&
+          Math.abs(Number(payload.amountUsd) - expectedAmount) > 0.01
+        ) {
+          throw new HttpError(
+            400,
+            "AMOUNT_MISMATCH",
+            `To'lov summasi mos kelmadi (kutilgan $${expectedAmount.toFixed(2)}, kelgan $${Number(payload.amountUsd).toFixed(2)}).`
+          );
+        }
+
+        const payRes = await client.query(
+          `SELECT * FROM public.payments WHERE order_id = $1 FOR UPDATE`,
+          [ord.id]
+        );
+        if (payRes.rows.length === 0) {
+          throw new HttpError(404, "PAYMENT_NOT_FOUND", "Payment yozuvi topilmadi.");
+        }
+        const pay = payRes.rows[0];
+
+        if (payload.action === "cancel") {
+          await client.query(
+            `UPDATE public.payments
+             SET provider = $2, provider_tx_id = $3, webhook_verified = TRUE,
+                 status = 'refunded', refunded_amount_usd = amount_usd, updated_at = NOW()
+             WHERE id = $1`,
+            [pay.id, provider, cleanTxId]
+          );
+          if (!["cancelled", "expired", "refunded"].includes(String(ord.status))) {
+            await client.query(
+              `UPDATE public.orders SET escrow_state = 'refunded'::public.escrow_status WHERE id = $1`,
+              [ord.id]
+            );
+          }
+        } else {
+          await client.query(
+            `UPDATE public.payments
+             SET provider = $2, provider_tx_id = $3, webhook_verified = TRUE,
+                 status = CASE WHEN status = 'released' THEN 'released' ELSE 'held' END,
+                 updated_at = NOW()
+             WHERE id = $1`,
+            [pay.id, provider, cleanTxId]
+          );
+          if (["pending_payment", "reserved"].includes(String(ord.status))) {
+            await client.query(
+              `UPDATE public.orders SET status = 'confirmed'::public.order_status WHERE id = $1`,
+              [ord.id]
+            );
+          }
+        }
+
+        await client.query(
+          `INSERT INTO public.transactions (restaurant_id, order_id, tx_type, amount_usd, direction, note)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [
+            ord.restaurant_id,
+            ord.id,
+            `${provider}_webhook_${payload.action}`,
+            expectedAmount,
+            payload.action === "cancel" ? "debit" : "credit",
+            `tx=${cleanTxId}`,
+          ]
+        );
+        await insertAudit(client, {
+          actorUserId: null,
+          entityType: "payment",
+          entityId: pay.id as string,
+          action: `${provider.toUpperCase()}_WEBHOOK_${payload.action.toUpperCase()}`,
+          payload: { orderCode: ord.order_code, txId: cleanTxId, amountUsd: expectedAmount },
+        });
+
+        const out = {
+          ok: true,
+          provider,
+          orderCode: ord.order_code as string,
+          txId: cleanTxId,
+          action: payload.action,
+          idempotentReplay: false,
+        };
+        await this.saveIdem(client, idemKey, `${provider}_webhook`, 200, out);
+        return out;
       });
     } catch (err) {
       mapPgError(err);
