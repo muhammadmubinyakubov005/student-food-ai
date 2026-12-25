@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { CurrencyCode, formatMoney } from "@/lib/currency";
 import { I18N, Lang } from "@/lib/i18n";
+import { STUDENT_DELIVERY_FEE_USD } from "@/lib/pricing";
 import { CourierProfile, FoodBatch, OrderItem } from "@/lib/types";
 import { CampusLiveMap } from "./CampusLiveMap";
 import { OrderCheckoutModal } from "./OrderCheckoutModal";
@@ -100,7 +101,9 @@ export function StudentMarketplace({
         }
         if (activeFilter === "hot") return b.storageType === "hot";
         if (activeFilter === "bakery") return b.storageType === "bakery";
-        if (activeFilter === "halal") return b.allergens.some((a) => a.toLowerCase() === "halal");
+        if (activeFilter === "halal") {
+          return (b.dietaryTags ?? []).some((d) => d.toLowerCase() === "halal");
+        }
         if (activeFilter === "under2") return b.currentPrice <= 2;
         return true;
       })
@@ -298,9 +301,21 @@ export function StudentMarketplace({
                         <span className="rounded-lg bg-slate-800 px-2 py-1 capitalize text-slate-300">
                           {t.storageLabel}: {batch.storageType}
                         </span>
-                        <span className="rounded-lg bg-slate-800 px-2 py-1 text-sky-300">
-                          {batch.allergens.join(", ")}
-                        </span>
+                        {(batch.dietaryTags ?? []).length > 0 && (
+                          <span className="rounded-lg bg-emerald-500/15 px-2 py-1 text-emerald-300">
+                            {(batch.dietaryTags ?? []).join(", ")}
+                          </span>
+                        )}
+                        {batch.allergens.filter((a) => a.toLowerCase() !== "halal").length > 0 && (
+                          <span className="rounded-lg bg-amber-500/15 px-2 py-1 text-amber-200">
+                            <span>{lang === "uz" ? "Allergen: " : "Allergens: "}</span>
+                            <span>
+                              {batch.allergens
+                                .filter((a) => a.toLowerCase() !== "halal")
+                                .join(", ")}
+                            </span>
+                          </span>
+                        )}
                       </div>
                       <PriceDecaySparkline
                         originalPrice={batch.originalPrice}
@@ -338,7 +353,7 @@ export function StudentMarketplace({
                         onClick={() => setCheckoutTarget({ batch, mode: "student_delivery" })}
                         className="rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 disabled:opacity-40"
                       >
-                        {t.studentDelivery} (+{formatMoney(0.45, currency, uzsRate)})
+                        {t.studentDelivery} (+{formatMoney(STUDENT_DELIVERY_FEE_USD, currency, uzsRate)})
                       </button>
                     </div>
                   </div>

@@ -6,6 +6,7 @@ import { Navbar } from "@/components/Navbar";
 import { RestaurantPortal } from "@/components/RestaurantPortal";
 import { VoiceSandbox } from "@/components/VoiceSandbox";
 import { useMarketplaceState } from "@/hooks/useMarketplaceState";
+import { fetchAuthenticatedMe } from "@/lib/api";
 import { getSupabaseBrowser } from "@/lib/supabase";
 
 export default function StandaloneRestaurantPage() {
@@ -36,8 +37,8 @@ export default function StandaloneRestaurantPage() {
           setErrorMsg(error.message);
           return;
         }
-        const role = String(data.user?.user_metadata?.role ?? "student");
-        if (role !== "restaurant") {
+        const me = await fetchAuthenticatedMe();
+        if (!me.ok || !me.data || (me.data.role !== "restaurant" && me.data.role !== "admin")) {
           await sb.auth.signOut();
           setErrorMsg(
             s.lang === "uz"
@@ -49,9 +50,9 @@ export default function StandaloneRestaurantPage() {
         if (data.user) {
           s.setAuthUser({
             id: data.user.id,
-            email: data.user.email ?? email.trim(),
-            fullName: String(data.user.user_metadata?.full_name ?? "Hamkor Oshxona"),
-            role: "restaurant",
+            email: me.data.email || data.user.email || email.trim(),
+            fullName: me.data.fullName || "Hamkor Oshxona",
+            role: me.data.role,
             source: "supabase",
           });
         }

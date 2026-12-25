@@ -47,6 +47,7 @@ interface RawBatchRow {
   restaurant_id: string;
   title: string;
   storage_type: StorageType;
+  dietary_tags?: string[] | null;
   allergens: string[] | null;
   cooked_at: string;
   expires_at: string;
@@ -117,7 +118,12 @@ export async function fetchLiveCatalog(): Promise<LiveCatalogResult> {
       restaurantName: rest?.name ?? "Campus Partner",
       title: b.title,
       storageType: b.storage_type ?? "hot",
-      allergens: b.allergens?.length ? b.allergens : ["halal"],
+      dietaryTags: b.dietary_tags?.length
+        ? b.dietary_tags
+        : (b.allergens ?? []).includes("halal")
+        ? ["halal"]
+        : [],
+      allergens: (b.allergens ?? []).filter((a) => a.toLowerCase() !== "halal"),
       cookedAt: formatClock(b.cooked_at),
       expiresAt: formatClock(b.expires_at),
       minutesLeft,

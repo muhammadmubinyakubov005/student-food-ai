@@ -245,7 +245,7 @@ export default function StudentFoodAIApp() {
           orders={s.orders}
           onOpenPledge={() => s.setPledgeOpen(true)}
           onToggleOnline={() => void s.handleToggleOnline()}
-          onPickupQr={(orderId) => void s.handlePickupQr(orderId)}
+          onPickupQr={(orderId, qrCode) => void s.handlePickupQr(orderId, qrCode)}
           onVerifyPin={(order, pin) => void s.handleVerifyPin(order, pin)}
           onFlagPinIssue={(order) => void s.handleFlagPinIssue(order)}
         />

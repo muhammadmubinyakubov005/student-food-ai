@@ -5,6 +5,7 @@ import { Lock, ShieldCheck } from "lucide-react";
 import { AdminDashboard } from "@/components/AdminDashboard";
 import { Navbar } from "@/components/Navbar";
 import { useMarketplaceState } from "@/hooks/useMarketplaceState";
+import { fetchAuthenticatedMe } from "@/lib/api";
 import { getSupabaseBrowser } from "@/lib/supabase";
 
 export default function StandaloneAdminPage() {
@@ -32,8 +33,10 @@ export default function StandaloneAdminPage() {
         setErrorMsg(error.message);
         return;
       }
-      const role = String(data.user?.user_metadata?.role ?? "student");
-      if (role !== "admin") {
+      // Always verify authoritative admin role from server DB (public.users.role),
+      // never from user_metadata.role.
+      const me = await fetchAuthenticatedMe();
+      if (!me.ok || !me.data || me.data.role !== "admin" || !me.data.isActive) {
         await sb.auth.signOut();
         setErrorMsg(
           s.lang === "uz"
@@ -45,8 +48,8 @@ export default function StandaloneAdminPage() {
       if (data.user) {
         s.setAuthUser({
           id: data.user.id,
-          email: data.user.email ?? email.trim(),
-          fullName: String(data.user.user_metadata?.full_name ?? "Admin"),
+          email: me.data.email || data.user.email || email.trim(),
+          fullName: me.data.fullName || "Admin",
           role: "admin",
           source: "supabase",
         });

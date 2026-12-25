@@ -5,6 +5,7 @@ import {
   cancelRemoteOrder,
   confirmRemotePickup,
   createRemoteOrder,
+  fetchAuthenticatedMe,
   fetchRemoteState,
   flagRemotePinIssue,
   getDashboardWsUrl,
@@ -35,6 +36,7 @@ import {
 } from "@/lib/api";
 import { CurrencyCode, DEFAULT_UZS_RATE, formatMoney } from "@/lib/currency";
 import { Lang } from "@/lib/i18n";
+import { STUDENT_DELIVERY_FEE_USD } from "@/lib/pricing";
 import {
   INITIAL_BATCHES,
   INITIAL_COURIER,
@@ -122,17 +124,49 @@ function mapSupabaseUser(user: {
   email?: string;
   user_metadata?: Record<string, unknown>;
 }): AuthUserProfile {
-  const rawRole = String(user.user_metadata?.role ?? "student");
-  const role: RoleTab = VALID_ROLES.includes(rawRole as RoleTab)
-    ? (rawRole as RoleTab)
-    : "student";
+  // Never trust user_metadata.role for elevated privileges; default strictly to student
+  // until /api/auth/me or public.users confirms the authoritative DB role.
   return {
     id: user.id,
     email: user.email ?? "",
     fullName: String(user.user_metadata?.full_name ?? user.email ?? "User"),
-    role,
+    role: "student",
     source: "supabase",
   };
+}
+
+async function resolveAuthoritativeProfile(user: {
+  id: string;
+  email?: string;
+  user_metadata?: Record<string, unknown>;
+}): Promise<AuthUserProfile> {
+  const base = mapSupabaseUser(user);
+  const me = await fetchAuthenticatedMe();
+  if (me.ok && me.data && me.data.authenticated) {
+    const safeRole: RoleTab = VALID_ROLES.includes(me.data.role) ? me.data.role : "student";
+    return {
+      ...base,
+      email: me.data.email || base.email,
+      fullName: me.data.fullName || base.fullName,
+      role: safeRole,
+    };
+  }
+  const sb = getSupabaseBrowser();
+  if (sb) {
+    const { data } = await sb
+      .from("users")
+      .select("role, full_name")
+      .eq("auth_user_id", user.id)
+      .maybeSingle();
+    if (data && data.role && VALID_ROLES.includes(data.role as RoleTab)) {
+      return {
+        ...base,
+        fullName: String(data.full_name || base.fullName),
+        role: data.role as RoleTab,
+      };
+    }
+  }
+  return base;
 }
 
 export function useMarketplaceState() {
@@ -306,10 +340,11 @@ export function useMarketplaceState() {
 
     void sb.auth
       .getSession()
-      .then(({ data }) => {
+      .then(async ({ data }) => {
         const user = data.session?.user;
         if (user) {
-          setAuthUser(mapSupabaseUser(user));
+          const profile = await resolveAuthoritativeProfile(user);
+          setAuthUser(profile);
         }
       })
       .catch(() => {
@@ -324,7 +359,7 @@ export function useMarketplaceState() {
     const { data: sub } = sb.auth.onAuthStateChange((_event, session) => {
       const user = session?.user;
       if (user) {
-        setAuthUser(mapSupabaseUser(user));
+        void resolveAuthoritativeProfile(user).then((profile) => setAuthUser(profile));
       } else {
         setAuthUser(null);
       }
@@ -385,11 +420,29 @@ export function useMarketplaceState() {
       void syncFromSupabase();
     });
 
-    const connectWs = () => {
+    const connectWs = async () => {
       if (!active || attempts >= maxAttempts) return;
+      if (!authUser) {
+        setWsConnected(false);
+        return;
+      }
+      const sb = getSupabaseBrowser();
+      let token: string | null = null;
+      if (sb) {
+        try {
+          const { data } = await sb.auth.getSession();
+          token = data.session?.access_token ?? null;
+        } catch {
+          token = null;
+        }
+      }
+      if (!token) {
+        setWsConnected(false);
+        return;
+      }
       attempts += 1;
       try {
-        ws = new WebSocket(getDashboardWsUrl());
+        ws = new WebSocket(getDashboardWsUrl(token));
         ws.onopen = () => {
           if (!active) return;
           attempts = 0;
@@ -399,7 +452,7 @@ export function useMarketplaceState() {
           if (!active) return;
           setWsConnected(false);
           if (attempts < maxAttempts) {
-            reconnectTimer = setTimeout(connectWs, 5000);
+            reconnectTimer = setTimeout(() => void connectWs(), 5000);
           }
         };
         ws.onerror = () => {
@@ -423,7 +476,7 @@ export function useMarketplaceState() {
       }
     };
 
-    connectWs();
+    void connectWs();
 
     return () => {
       active = false;
@@ -431,7 +484,7 @@ export function useMarketplaceState() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (ws) ws.close();
     };
-  }, [applyRemoteSnapshot, syncFromSupabase]);
+  }, [applyRemoteSnapshot, syncFromSupabase, authUser]);
 
   const verifiedRestaurantIds = useMemo(() => {
     return new Set(
@@ -491,6 +544,7 @@ export function useMarketplaceState() {
     minPrice: number;
     minutesLeft: number;
     storageType: StorageType;
+    dietaryTags?: string[];
     allergens: string[];
     sourceChannel: "voice_ai" | "merchant_web";
   }) => {
@@ -503,6 +557,7 @@ export function useMarketplaceState() {
       minPrice: payload.minPrice,
       minutesUntilClose: payload.minutesLeft,
       storageType: payload.storageType,
+      dietaryTags: payload.dietaryTags ?? [],
       allergens: payload.allergens,
       sourceChannel: payload.sourceChannel,
     });
@@ -525,6 +580,7 @@ export function useMarketplaceState() {
       restaurantName: rest.name,
       title: payload.title,
       storageType: payload.storageType,
+      dietaryTags: payload.dietaryTags ?? [],
       allergens: payload.allergens,
       cookedAt: "20:20",
       expiresAt: "23:10",
@@ -589,7 +645,7 @@ export function useMarketplaceState() {
 
     const ecoDiscount =
       mode === "self_pickup" && ownContainer ? Number((target.currentPrice * 0.05).toFixed(2)) : 0;
-    const deliveryFee = mode === "student_delivery" ? 0.45 : 0;
+    const deliveryFee = mode === "student_delivery" ? STUDENT_DELIVERY_FEE_USD : 0;
     const pin = String(1000 + Math.floor(Math.random() * 9000));
     const code = `SF-${100 + orders.length + 1}`;
     const createdMs = Date.now();
@@ -716,11 +772,22 @@ export function useMarketplaceState() {
     );
   };
 
-  const handlePickupQr = async (orderId: string) => {
-    const remote = await confirmRemotePickup(orderId);
+  const handlePickupQr = async (orderId: string, qrCode: string) => {
+    const cleanQr = qrCode.trim();
+    if (!cleanQr) {
+      showToast(lang === "uz" ? "Avval Pickup QR kodini kiriting." : "Please enter the Pickup QR code first.");
+      return;
+    }
+    const remote = await confirmRemotePickup(orderId, cleanQr);
     if (remote.ok && remote.data?.state) {
       applyRemoteSnapshot(remote.data.state);
       showToast(lang === "uz" ? "1-tasdiq bajarildi: QR skanerlandi." : "Handshake #1 complete: Pickup QR verified.");
+      return;
+    }
+    if (!remote.ok && (wsConnected || dbConnected || remote.error)) {
+      showToast(
+        remote.error ?? (lang === "uz" ? "Pickup QR kodi noto'g'ri." : "Invalid Pickup QR code.")
+      );
       return;
     }
     setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status: "picked_up" } : o)));
