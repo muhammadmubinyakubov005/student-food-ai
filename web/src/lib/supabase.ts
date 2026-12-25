@@ -14,7 +14,17 @@ export function isSupabaseConfigured(): boolean {
 export function getSupabaseBrowser(): SupabaseClient | null {
   if (!isSupabaseConfigured()) return null;
   if (!cachedClient) {
-    cachedClient = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+    cachedClient = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        lock: async <R,>(
+          _name: string,
+          _acquireTimeout: number,
+          fn: () => Promise<R>
+        ): Promise<R> => await fn(),
+      },
+    });
   }
   return cachedClient;
 }

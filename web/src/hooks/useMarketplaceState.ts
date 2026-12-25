@@ -293,6 +293,15 @@ export function useMarketplaceState() {
       setAuthLoading(false);
       return;
     }
+
+    let settled = false;
+    const safetyTimer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        setAuthLoading(false);
+      }
+    }, 2500);
+
     void sb.auth
       .getSession()
       .then(({ data }) => {
@@ -301,7 +310,12 @@ export function useMarketplaceState() {
           setAuthUser(mapSupabaseUser(user));
         }
       })
+      .catch(() => {
+        // Never leave the user stuck on Loading if WebView storage/network fails
+      })
       .finally(() => {
+        settled = true;
+        clearTimeout(safetyTimer);
         setAuthLoading(false);
       });
 
@@ -312,8 +326,12 @@ export function useMarketplaceState() {
       } else {
         setAuthUser(null);
       }
+      settled = true;
+      clearTimeout(safetyTimer);
+      setAuthLoading(false);
     });
     return () => {
+      clearTimeout(safetyTimer);
       sub.subscription.unsubscribe();
     };
   }, []);
