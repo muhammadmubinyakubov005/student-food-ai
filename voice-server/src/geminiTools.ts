@@ -22,7 +22,8 @@ const VOICE_TOOLS = [
         original_price: { type: "number", description: "Original full price in USD (default 4.0)" },
         minutes_until_close: { type: "number", description: "Minutes left before pickup window closes" },
         storage_type: { type: "string", enum: ["hot", "chilled", "bakery", "ambient"] },
-        allergens: { type: "array", items: { type: "string" }, description: "e.g. ['halal', 'gluten', 'dairy']" },
+        dietary_tags: { type: "array", items: { type: "string" }, description: "Dietary tags such as ['halal']" },
+        allergens: { type: "array", items: { type: "string" }, description: "Real allergens only, e.g. ['gluten', 'dairy', 'nuts', 'eggs']" },
       },
       required: ["title", "quantity"],
     },
@@ -122,16 +123,32 @@ function getSystemInstruction(
   return `${base} You are placing an automated 15-minute delay or missing-PIN safety check call. Ask calmly if everything is okay and call escalate_dispute_or_delay if needed.`;
 }
 
-function executeTool(name: string, args: Record<string, unknown>) {
+const ROLE_TOOL_ALLOWLIST: Record<VoiceRole, Set<string>> = {
+  restaurant: new Set(["publish_surplus_batch"]),
+  student: new Set(["search_student_meals", "create_student_order"]),
+  courier: new Set(["accept_courier_batch", "verify_delivery_pin", "escalate_dispute_or_delay"]),
+  safety_check: new Set(["escalate_dispute_or_delay"]),
+};
+
+function executeTool(
+  name: string,
+  args: Record<string, unknown>,
+  role: VoiceRole,
+  studentAuthUserId?: string | null
+) {
+  if (!ROLE_TOOL_ALLOWLIST[role]?.has(name)) {
+    return { error: `Forbidden: tool '${name}' is not allowed for role '${role}'.` };
+  }
   switch (name) {
     case "publish_surplus_batch": {
       return store.publishBatch({
-        title: String(args.title ?? "Evening Surplus Combo"),
+        title: String(args.title ?? "Evening Fresh Combo"),
         quantity: Number(args.quantity ?? 6),
         originalPrice: Number(args.original_price ?? 4.0),
         minutesUntilClose: Number(args.minutes_until_close ?? 90),
         storageType: (args.storage_type as StorageType) ?? "hot",
-        allergens: Array.isArray(args.allergens) ? args.allergens.map(String) : ["halal"],
+        dietaryTags: Array.isArray(args.dietary_tags) ? args.dietary_tags.map(String) : [],
+        allergens: Array.isArray(args.allergens) ? args.allergens.map(String) : [],
         sourceChannel: "voice_ai",
       });
     }
@@ -149,6 +166,7 @@ function executeTool(name: string, args: Record<string, unknown>) {
         fulfillmentMode: (args.fulfillment_mode as "self_pickup" | "student_delivery") ?? "self_pickup",
         bringOwnContainer: Boolean(args.bring_own_container),
         studentDorm: String(args.student_dorm ?? "Dorm #3, Room 210"),
+        studentAuthUserId: studentAuthUserId ?? null,
         sourceChannel: "voice_ai",
       });
     }
@@ -177,7 +195,12 @@ export interface VoiceTurnResult {
  * Fallback deterministic intent parser so local judge/dev testing works even
  * before GEMINI_API_KEY is added to voice-server/.env.
  */
-function runLocalFallback(role: VoiceRole, prompt: string, lang: VoiceLang = "en"): VoiceTurnResult {
+function runLocalFallback(
+  role: VoiceRole,
+  prompt: string,
+  lang: VoiceLang = "en",
+  studentAuthUserId?: string | null
+): VoiceTurnResult {
   const lower = prompt.toLowerCase();
   const isUz = lang === "uz";
 
@@ -198,7 +221,8 @@ function runLocalFallback(role: VoiceRole, prompt: string, lang: VoiceLang = "en
       originalPrice: lower.includes("samsa") || lower.includes("somsa") ? 2.8 : 4.2,
       minutesUntilClose: minsLeft,
       storageType: lower.includes("bakery") || lower.includes("samsa") || lower.includes("somsa") ? "bakery" : "hot",
-      allergens: lower.includes("bakery") ? ["gluten", "dairy"] : ["halal"],
+      dietaryTags: [],
+      allergens: lower.includes("bakery") ? ["gluten", "dairy"] : [],
       sourceChannel: "voice_ai",
     });
     return {
@@ -230,6 +254,7 @@ function runLocalFallback(role: VoiceRole, prompt: string, lang: VoiceLang = "en
         quantity: 1,
         fulfillmentMode: lower.includes("deliver") || lower.includes("kuryer") ? "student_delivery" : "self_pickup",
         bringOwnContainer: lower.includes("container") || lower.includes("idish"),
+        studentAuthUserId: studentAuthUserId ?? null,
         sourceChannel: "voice_ai",
       });
       return {
@@ -605,6 +630,7 @@ export async function runVoiceTurn(params: {
   lang?: VoiceLang;
   currency?: "UZS" | "USD";
   previousInteractionId?: string;
+  studentAuthUserId?: string | null;
 }): Promise<VoiceTurnResult> {
   const startedAt = Date.now();
   const lang: VoiceLang = params.lang === "uz" ? "uz" : "en";
@@ -614,7 +640,7 @@ export async function runVoiceTurn(params: {
   console.log(`[VoiceAI] start role=${params.role} lang=${lang} currency=${currency} model=${MODEL_NAME}`);
 
   if (!apiKey || apiKey === "your_gemini_api_key_here") {
-    const res = runLocalFallback(params.role, params.userPrompt, lang);
+    const res = runLocalFallback(params.role, params.userPrompt, lang, params.studentAuthUserId);
     console.log(`[VoiceAI] done ms=${Date.now() - startedAt} usedFallback=true (no key) tool=${res.toolUsed ?? "none"}`);
     return res;
   }
@@ -636,7 +662,7 @@ export async function runVoiceTurn(params: {
     if (functionCall && "name" in functionCall && "id" in functionCall) {
       const fnName = String(functionCall.name);
       const fnArgs = (functionCall.arguments ?? {}) as Record<string, unknown>;
-      const toolResult = executeTool(fnName, fnArgs);
+      const toolResult = executeTool(fnName, fnArgs, params.role, params.studentAuthUserId);
 
       const finalInteraction = await withTimeout(
         ai.interactions.create({
@@ -677,7 +703,7 @@ export async function runVoiceTurn(params: {
     };
   } catch (err) {
     console.error("[VoiceAI] Gemini error:", err instanceof Error ? err.message : String(err));
-    const res = runLocalFallback(params.role, params.userPrompt, lang);
+    const res = runLocalFallback(params.role, params.userPrompt, lang, params.studentAuthUserId);
     console.log(`[VoiceAI] done ms=${Date.now() - startedAt} usedFallback=true tool=${res.toolUsed ?? "none"}`);
     return res;
   }

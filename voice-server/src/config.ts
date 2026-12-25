@@ -1,3 +1,5 @@
+import crypto from "node:crypto";
+
 // ============================================================================
 // Typed Environment Configuration — voice-server
 // Keep all secrets strictly on the server (never expose to browser clients).
@@ -23,20 +25,35 @@ const supabasePublishableKey = (
   process.env.SUPABASE_ANON_KEY ??
   ""
 ).trim();
-const strictRbac = (process.env.STRICT_RBAC ?? "").trim().toLowerCase() === "true";
 const adminApiKey = (process.env.ADMIN_API_KEY ?? "").trim();
+const wsSigningSecret =
+  (process.env.WS_SIGNING_SECRET ?? twilioAuthToken).trim() ||
+  crypto.randomBytes(32).toString("hex");
+
+const defaultCorsOrigins = [
+  "https://student-food-ai.vercel.app",
+  "http://localhost:3000",
+  "http://127.0.0.1:3000",
+];
+const extraCorsOrigins = (process.env.CORS_ORIGINS ?? "")
+  .split(",")
+  .map((o) => o.trim().replace(/\/$/, ""))
+  .filter(Boolean);
+const corsOrigins = Array.from(new Set([...defaultCorsOrigins, ...extraCorsOrigins]));
 
 export const config = {
   port,
   publicUrl,
   wsUrl: publicUrl.replace(/^http/, "ws"),
+  corsOrigins,
   geminiApiKey,
   geminiModel,
   geminiTtsModel,
   geminiTtsVoice,
   security: {
-    strictRbac,
+    strictRbac: true,
     adminApiKey,
+    wsSigningSecret,
   },
   twilio: {
     accountSid: twilioAccountSid,

@@ -1,7 +1,282 @@
+import crypto from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
 import twilio from "twilio";
 import { config } from "../config.js";
+import { getSupabaseAdmin } from "../supabaseClient.js";
 
+export type AuthRole = "anon" | "student" | "courier" | "restaurant" | "admin";
+
+export interface AuthActor {
+  authenticated: boolean;
+  authUserId?: string;
+  userId?: string;
+  email?: string;
+  fullName?: string;
+  role: AuthRole;
+  isActive: boolean;
+  authMode?: "api_key" | "supabase_jwt" | "anon";
+}
+
+export const ANON_ACTOR: AuthActor = {
+  authenticated: false,
+  role: "anon",
+  isActive: false,
+  authMode: "anon",
+};
+
+export type TokenVerifier = (token: string) => Promise<AuthActor | null>;
+
+const VALID_ROLES = new Set<AuthRole>(["student", "courier", "restaurant", "admin"]);
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const hashA = crypto.createHash("sha256").update(a, "utf8").digest();
+  const hashB = crypto.createHash("sha256").update(b, "utf8").digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+export function isAdminApiKeyValid(providedKey: string): boolean {
+  const expected = config.security.adminApiKey;
+  const candidate = providedKey.trim();
+  if (!expected || !candidate) return false;
+  return timingSafeEqualStr(candidate, expected);
+}
+
+/**
+ * Default JWT verifier: verifies Bearer token directly against Supabase Auth,
+ * then resolves the authoritative role & active flag from public.users using
+ * the server-side service role client. NEVER trusts user_metadata.role.
+ */
+export async function verifySupabaseJwt(token: string): Promise<AuthActor | null> {
+  const cleanToken = token.trim();
+  if (!cleanToken) return null;
+
+  const apikey = config.supabase.serviceRoleKey || config.supabase.publishableKey;
+  if (!config.supabase.url || !apikey) return null;
+
+  try {
+    const verifyResp = await fetch(`${config.supabase.url.replace(/\/$/, "")}/auth/v1/user`, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${cleanToken}`,
+        apikey,
+      },
+    });
+    if (!verifyResp.ok) return null;
+
+    const userJson = (await verifyResp.json()) as {
+      id?: string;
+      email?: string;
+      user_metadata?: { full_name?: string };
+    };
+    const authUserId = String(userJson.id ?? "").trim();
+    if (!authUserId) return null;
+
+    const sbAdmin = getSupabaseAdmin();
+    if (sbAdmin) {
+      const { data: profile, error } = await sbAdmin
+        .from("users")
+        .select("id, role, is_active, email, full_name")
+        .eq("auth_user_id", authUserId)
+        .maybeSingle();
+
+      if (error) {
+        console.warn(`[Auth] public.users lookup failed for ${authUserId}: ${error.message}`);
+        return null;
+      }
+
+      if (profile) {
+        const rawRole = String(profile.role ?? "student").toLowerCase() as AuthRole;
+        const safeRole: AuthRole = VALID_ROLES.has(rawRole) ? rawRole : "student";
+        return {
+          authenticated: true,
+          authUserId,
+          userId: String(profile.id),
+          email: String(profile.email ?? userJson.email ?? ""),
+          fullName: String(profile.full_name ?? userJson.user_metadata?.full_name ?? "Student"),
+          role: safeRole,
+          isActive: Boolean(profile.is_active),
+          authMode: "supabase_jwt",
+        };
+      }
+    }
+
+    // Authenticated user without a public.users row yet defaults strictly to "student"
+    return {
+      authenticated: true,
+      authUserId,
+      email: String(userJson.email ?? ""),
+      fullName: String(userJson.user_metadata?.full_name ?? "Student"),
+      role: "student",
+      isActive: true,
+      authMode: "supabase_jwt",
+    };
+  } catch {
+    return null;
+  }
+}
+
+let activeTokenVerifier: TokenVerifier = verifySupabaseJwt;
+
+export function setTokenVerifierForTest(verifier: TokenVerifier | null): void {
+  activeTokenVerifier = verifier ?? verifySupabaseJwt;
+}
+
+export function extractBearerToken(authHeader?: string | string[]): string {
+  const raw = Array.isArray(authHeader) ? authHeader[0] ?? "" : String(authHeader ?? "");
+  const trimmed = raw.trim();
+  if (!trimmed.toLowerCase().startsWith("bearer ")) return "";
+  return trimmed.slice(7).trim();
+}
+
+export async function resolveActorFromToken(
+  token: string,
+  adminApiKeyHeader?: string
+): Promise<AuthActor> {
+  if (adminApiKeyHeader && isAdminApiKeyValid(adminApiKeyHeader)) {
+    return {
+      authenticated: true,
+      authUserId: "server-admin-key",
+      fullName: "Platform Admin API",
+      role: "admin",
+      isActive: true,
+      authMode: "api_key",
+    };
+  }
+  const cleanToken = token.trim();
+  if (!cleanToken) return ANON_ACTOR;
+  const actor = await activeTokenVerifier(cleanToken);
+  return actor ?? ANON_ACTOR;
+}
+
+export async function resolveActorFromRequest(req: Request): Promise<AuthActor> {
+  const reqWithActor = req as Request & { actor?: AuthActor };
+  if (reqWithActor.actor) return reqWithActor.actor;
+
+  const adminKeyHeader = String(req.headers["x-admin-api-key"] ?? "").trim();
+  const bearer = extractBearerToken(req.headers.authorization);
+  const actor = await resolveActorFromToken(bearer, adminKeyHeader);
+  reqWithActor.actor = actor;
+  return actor;
+}
+
+export function requireAuth(req: Request, res: Response, next: NextFunction): void {
+  void resolveActorFromRequest(req)
+    .then((actor) => {
+      if (!actor.authenticated) {
+        res.status(401).json({ error: "Unauthorized: valid Bearer JWT required." });
+        return;
+      }
+      if (!actor.isActive) {
+        res.status(403).json({ error: "Forbidden: account is inactive." });
+        return;
+      }
+      next();
+    })
+    .catch(() => {
+      res.status(401).json({ error: "Authentication failed." });
+    });
+}
+
+export function requireRoles(...allowedRoles: AuthRole[]) {
+  const roleSet = new Set<AuthRole>(allowedRoles);
+  return (req: Request, res: Response, next: NextFunction): void => {
+    void resolveActorFromRequest(req)
+      .then((actor) => {
+        if (!actor.authenticated) {
+          res.status(401).json({ error: "Unauthorized: valid Bearer JWT or admin API key required." });
+          return;
+        }
+        if (!actor.isActive) {
+          res.status(403).json({ error: "Forbidden: account is inactive." });
+          return;
+        }
+        if (!roleSet.has(actor.role)) {
+          res.status(403).json({
+            error: `Forbidden: role '${actor.role}' cannot access this endpoint.`,
+          });
+          return;
+        }
+        next();
+      })
+      .catch(() => {
+        res.status(401).json({ error: "Authentication failed." });
+      });
+  };
+}
+
+/**
+ * Fail-closed Admin guard: NO demo_open mode, NO x-user-role trust.
+ * Accepts only timing-safe x-admin-api-key or verified Supabase JWT whose
+ * public.users row has role='admin' AND is_active=true.
+ */
+export const requireAdminAuth = requireRoles("admin");
+
+// ----------------------------------------------------------------------------
+// HMAC-SHA256 Signed Short-Lived Tokens for Voice WebSocket (/ws)
+// ----------------------------------------------------------------------------
+export function signVoiceWsToken(role: string, lang: string, ttlSec = 300): string {
+  const safeRole = ["restaurant", "student", "courier", "safety_check"].includes(role)
+    ? role
+    : "restaurant";
+  const safeLang = lang === "uz" ? "uz" : "en";
+  const exp = Math.floor(Date.now() / 1000) + Math.max(30, Math.min(3600, ttlSec));
+  const payload = Buffer.from(JSON.stringify({ r: safeRole, l: safeLang, exp }), "utf8").toString(
+    "base64url"
+  );
+  const sig = crypto
+    .createHmac("sha256", config.security.wsSigningSecret)
+    .update(payload)
+    .digest("base64url");
+  return `${payload}.${sig}`;
+}
+
+export function verifyVoiceWsToken(token: string): {
+  valid: boolean;
+  role?: "restaurant" | "student" | "courier" | "safety_check";
+  lang?: "uz" | "en";
+  error?: string;
+} {
+  const clean = token.trim();
+  if (!clean || !clean.includes(".")) {
+    return { valid: false, error: "Missing or malformed voice token." };
+  }
+  const parts = clean.split(".");
+  if (parts.length !== 2) {
+    return { valid: false, error: "Malformed voice token." };
+  }
+  const [payloadB64, providedSig] = parts;
+  const expectedSig = crypto
+    .createHmac("sha256", config.security.wsSigningSecret)
+    .update(payloadB64)
+    .digest("base64url");
+
+  if (!timingSafeEqualStr(providedSig, expectedSig)) {
+    return { valid: false, error: "Invalid voice token signature." };
+  }
+
+  try {
+    const decoded = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8")) as {
+      r?: string;
+      l?: string;
+      exp?: number;
+    };
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!decoded.exp || decoded.exp < nowSec) {
+      return { valid: false, error: "Voice token expired." };
+    }
+    const role = ["restaurant", "student", "courier", "safety_check"].includes(String(decoded.r))
+      ? (decoded.r as "restaurant" | "student" | "courier" | "safety_check")
+      : "restaurant";
+    const lang = decoded.l === "uz" ? "uz" : "en";
+    return { valid: true, role, lang };
+  } catch {
+    return { valid: false, error: "Invalid voice token payload." };
+  }
+}
+
+// ----------------------------------------------------------------------------
+// Headers, Rate Limiting & Twilio Webhook Signature Verification
+// ----------------------------------------------------------------------------
 export function securityHeaders(_req: Request, res: Response, next: NextFunction): void {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
@@ -100,92 +375,5 @@ export function twilioSignatureMiddleware(
     return;
   }
 
-  next();
-}
-
-export async function requireAdminAuth(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  const reqWithAuth = req as Request & { adminAuthMode?: string; actorRole?: string };
-
-  // 1. Server-to-server admin API key (when configured)
-  const adminKeyHeader = String(req.headers["x-admin-api-key"] ?? "").trim();
-  if (config.security.adminApiKey && adminKeyHeader === config.security.adminApiKey) {
-    reqWithAuth.adminAuthMode = "api_key";
-    reqWithAuth.actorRole = "admin";
-    next();
-    return;
-  }
-
-  // 2. Bearer JWT verified directly against Supabase Auth
-  const authHeader = String(req.headers.authorization ?? "").trim();
-  if (authHeader.toLowerCase().startsWith("bearer ")) {
-    const token = authHeader.slice(7).trim();
-    if (!token) {
-      res.status(401).json({ error: "Empty Bearer token." });
-      return;
-    }
-
-    const apikey = config.supabase.serviceRoleKey || config.supabase.publishableKey;
-    if (!config.supabase.url || !apikey) {
-      res.status(401).json({
-        error: "Bearer JWT received, but server Supabase auth keys are not configured to verify it.",
-      });
-      return;
-    }
-
-    try {
-      const verifyResp = await fetch(`${config.supabase.url.replace(/\/$/, "")}/auth/v1/user`, {
-        method: "GET",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          apikey,
-        },
-      });
-      if (!verifyResp.ok) {
-        res.status(401).json({ error: "Invalid or expired Bearer token." });
-        return;
-      }
-      const userJson = (await verifyResp.json()) as {
-        user_metadata?: { role?: string };
-      };
-      const role = String(userJson.user_metadata?.role ?? "student").toLowerCase();
-      if (role !== "admin") {
-        res.status(403).json({
-          error: `Forbidden: role '${role}' cannot perform admin actions.`,
-        });
-        return;
-      }
-      reqWithAuth.adminAuthMode = "supabase_jwt";
-      reqWithAuth.actorRole = "admin";
-      next();
-      return;
-    } catch {
-      res.status(401).json({ error: "Failed to verify Bearer token." });
-      return;
-    }
-  }
-
-  // 3. Explicit role header check (blocks non-admin callers even in demo mode)
-  const roleHeader = String(req.headers["x-user-role"] ?? "").trim().toLowerCase();
-  if (roleHeader && roleHeader !== "admin") {
-    res.status(403).json({
-      error: `Forbidden: role '${roleHeader}' cannot perform admin actions.`,
-    });
-    return;
-  }
-
-  // 4. Strict production enforcement
-  if (config.security.strictRbac) {
-    res.status(401).json({
-      error: "Unauthorized: admin Bearer JWT or x-admin-api-key required when STRICT_RBAC=true.",
-    });
-    return;
-  }
-
-  reqWithAuth.adminAuthMode = "demo_open";
-  reqWithAuth.actorRole = "demo_admin";
   next();
 }
