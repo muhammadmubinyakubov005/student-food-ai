@@ -74,6 +74,11 @@ export interface RawRemoteOrder {
   status: OrderItem["status"];
   escrowStatus: OrderItem["escrowStatus"];
   pinIssueFlagged: boolean;
+  paymentMethod?: OrderItem["paymentMethod"];
+  paymentRef?: string | null;
+  createdAt?: string;
+  cancelDeadlineAt?: string;
+  cancelledAt?: string | null;
 }
 
 export interface RawRemoteCourier {
@@ -193,6 +198,11 @@ export function mapRemoteOrders(raw: RawRemoteOrder[]): OrderItem[] {
     status: o.status,
     escrowStatus: o.escrowStatus,
     pinIssueFlagged: Boolean(o.pinIssueFlagged),
+    paymentMethod: o.paymentMethod,
+    paymentRef: o.paymentRef ?? null,
+    createdAt: o.createdAt,
+    cancelDeadlineAt: o.cancelDeadlineAt,
+    cancelledAt: o.cancelledAt ?? null,
   }));
 }
 
@@ -298,10 +308,20 @@ export async function createRemoteOrder(payload: {
   fulfillmentMode: "self_pickup" | "student_delivery";
   bringOwnContainer: boolean;
   sourceChannel?: "web" | "voice_ai";
+  paymentMethod?: "card_p2p" | "payme" | "click" | "demo_escrow";
+  paymentRef?: string;
 }): Promise<ApiResult<RawRemoteOrder & { state?: RemoteSnapshot }>> {
   return fetchJson("/api/orders", {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+export async function cancelRemoteOrder(
+  orderId: string
+): Promise<ApiResult<RawRemoteOrder & { state?: RemoteSnapshot }>> {
+  return fetchJson(`/api/orders/${encodeURIComponent(orderId)}/cancel`, {
+    method: "POST",
   });
 }
 

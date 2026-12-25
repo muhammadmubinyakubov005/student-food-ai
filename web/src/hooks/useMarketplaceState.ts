@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  cancelRemoteOrder,
   confirmRemotePickup,
   createRemoteOrder,
   fetchRemoteState,
@@ -181,6 +182,7 @@ export function useMarketplaceState() {
   const [callBusy, setCallBusy] = useState<boolean>(false);
   const [smsBusy, setSmsBusy] = useState<boolean>(false);
   const [smsBusyOrderId, setSmsBusyOrderId] = useState<string | null>(null);
+  const [cancelBusyOrderId, setCancelBusyOrderId] = useState<string | null>(null);
   const [publishBusy, setPublishBusy] = useState<boolean>(false);
   const [resetBusy, setResetBusy] = useState<boolean>(false);
   const [audioEnabled, setAudioEnabled] = useState<boolean>(true);
@@ -547,7 +549,11 @@ export function useMarketplaceState() {
     );
   };
 
-  const handleReserve = async (batchId: string, mode: "self_pickup" | "student_delivery") => {
+  const handleReserve = async (
+    batchId: string,
+    mode: "self_pickup" | "student_delivery",
+    payment?: { paymentMethod?: "card_p2p" | "payme" | "click" | "demo_escrow"; paymentRef?: string }
+  ) => {
     if (!verifiedStudent) {
       setVerifyOpen(true);
       showToast(lang === "uz" ? "Avval talabalikni tasdiqlang." : "Please verify your Student ID first.");
@@ -555,6 +561,9 @@ export function useMarketplaceState() {
     }
     const target = pricedBatches.find((b) => b.id === batchId);
     if (!target || target.remainingQty <= 0) return;
+
+    const paymentMethod = payment?.paymentMethod ?? "card_p2p";
+    const paymentRef = payment?.paymentRef?.trim() || undefined;
 
     const remote = await createRemoteOrder({
       batchId,
@@ -564,14 +573,16 @@ export function useMarketplaceState() {
       fulfillmentMode: mode,
       bringOwnContainer: mode === "self_pickup" && ownContainer,
       sourceChannel: "web",
+      paymentMethod,
+      paymentRef,
     });
 
     if (remote.ok && remote.data) {
       applyRemoteSnapshot(remote.data.state);
       showToast(
         lang === "uz"
-          ? `Buyurtma ${remote.data.orderCode} band qilindi! Maxfiy PIN: ${remote.data.deliveryPin}`
-          : `Order ${remote.data.orderCode} held in Escrow! PIN: ${remote.data.deliveryPin}`
+          ? `Buyurtma ${remote.data.orderCode} band qilindi! Maxfiy PIN: ${remote.data.deliveryPin} (3 daqiqa ichida bekor qilish mumkin)`
+          : `Order ${remote.data.orderCode} confirmed! PIN: ${remote.data.deliveryPin} (3-min cancel window)`
       );
       return;
     }
@@ -581,6 +592,7 @@ export function useMarketplaceState() {
     const deliveryFee = mode === "student_delivery" ? 0.45 : 0;
     const pin = String(1000 + Math.floor(Math.random() * 9000));
     const code = `SF-${100 + orders.length + 1}`;
+    const createdMs = Date.now();
 
     setBatches((prev) =>
       prev.map((b) =>
@@ -595,7 +607,7 @@ export function useMarketplaceState() {
     );
 
     const newOrder: OrderItem = {
-      id: `ord-${Date.now()}`,
+      id: `ord-${createdMs}`,
       orderCode: code,
       batchId: target.id,
       batchTitle: target.title,
@@ -620,13 +632,87 @@ export function useMarketplaceState() {
           : "reserved",
       escrowStatus: "held",
       pinIssueFlagged: false,
+      paymentMethod,
+      paymentRef: paymentRef ?? null,
+      createdAt: new Date(createdMs).toISOString(),
+      cancelDeadlineAt: new Date(createdMs + 3 * 60_000).toISOString(),
+      cancelledAt: null,
     };
 
     setOrders((prev) => [newOrder, ...prev]);
     showToast(
       lang === "uz"
-        ? `Buyurtma ${code} band qilindi! Maxfiy PIN: ${pin}`
-        : `Order ${code} held in Escrow! Delivery PIN: ${pin}`
+        ? `Buyurtma ${code} band qilindi! Maxfiy PIN: ${pin} (3 daqiqa ichida bekor qilish mumkin)`
+        : `Order ${code} confirmed! Delivery PIN: ${pin} (3-min cancel window)`
+    );
+  };
+
+  const handleCancelOrder = async (orderId: string) => {
+    const target = orders.find((o) => o.id === orderId);
+    if (!target) return;
+
+    setCancelBusyOrderId(orderId);
+    const remote = await cancelRemoteOrder(orderId);
+    setCancelBusyOrderId(null);
+
+    if (remote.ok && remote.data) {
+      applyRemoteSnapshot(remote.data.state);
+      showToast(
+        lang === "uz"
+          ? `Buyurtma ${remote.data.orderCode} bekor qilindi.`
+          : `Order ${remote.data.orderCode} cancelled.`
+      );
+      return;
+    }
+
+    // If the live server responded with a rejection (expired/locked), enforce it strictly
+    if (wsConnected || dbConnected) {
+      showToast(
+        remote.error ??
+          (lang === "uz"
+            ? "Bekor qilish muddati tugagan — endi bekor qilib bo'lmaydi."
+            : "Cancellation window has expired — order is locked.")
+      );
+      return;
+    }
+
+    // Offline local demo fallback with the exact same 3-minute & pre-pickup lock
+    const allowedStatus =
+      target.status === "reserved" ||
+      target.status === "batched_for_courier" ||
+      target.status === "courier_assigned";
+    const deadlineMs = target.cancelDeadlineAt ? new Date(target.cancelDeadlineAt).getTime() : 0;
+    if (!allowedStatus || !Number.isFinite(deadlineMs) || Date.now() > deadlineMs) {
+      showToast(
+        lang === "uz"
+          ? "Bekor qilish muddati (3 daqiqa) tugagan yoki taom olib ketilgan — bekor qilib bo'lmaydi."
+          : "Cancellation window (3 min) expired or meal already picked up."
+      );
+      return;
+    }
+
+    setOrders((prev) =>
+      prev.map((o) =>
+        o.id === orderId
+          ? { ...o, status: "cancelled", escrowStatus: "refunded", cancelledAt: new Date().toISOString() }
+          : o
+      )
+    );
+    setBatches((prev) =>
+      prev.map((b) =>
+        b.id === target.batchId
+          ? {
+              ...b,
+              remainingQty: Math.min(b.initialQty, b.remainingQty + target.quantity),
+              status: "active",
+            }
+          : b
+      )
+    );
+    showToast(
+      lang === "uz"
+        ? `Buyurtma ${target.orderCode} bekor qilindi.`
+        : `Order ${target.orderCode} cancelled.`
     );
   };
 
@@ -1114,6 +1200,7 @@ export function useMarketplaceState() {
     callBusy,
     smsBusy,
     smsBusyOrderId,
+    cancelBusyOrderId,
     publishBusy,
     resetBusy,
     audioEnabled,
@@ -1126,6 +1213,7 @@ export function useMarketplaceState() {
     handleSignOut,
     addBatch,
     handleReserve,
+    handleCancelOrder,
     handlePickupQr,
     handleVerifyPin,
     handleFlagPinIssue,

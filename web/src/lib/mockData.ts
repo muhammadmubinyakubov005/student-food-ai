@@ -194,6 +194,11 @@ export const INITIAL_ORDERS: OrderItem[] = [
     status: "courier_assigned",
     escrowStatus: "held",
     pinIssueFlagged: false,
+    paymentMethod: "card_p2p",
+    paymentRef: "PILOT-101",
+    createdAt: "2026-01-01T18:00:00.000Z",
+    cancelDeadlineAt: "2026-01-01T18:03:00.000Z",
+    cancelledAt: null,
   },
 ];
 

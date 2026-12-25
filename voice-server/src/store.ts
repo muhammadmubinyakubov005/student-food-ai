@@ -20,6 +20,8 @@ export class HttpError extends Error {
 
 export type StorageType = "hot" | "chilled" | "bakery" | "ambient";
 export type FulfillmentMode = "self_pickup" | "student_delivery";
+export type PaymentMethod = "card_p2p" | "payme" | "click" | "demo_escrow";
+export const ORDER_CANCEL_WINDOW_MS = 3 * 60_000;
 export type OrderStatus =
   | "reserved"
   | "batched_for_courier"
@@ -61,7 +63,7 @@ export interface PaymentRecord {
   id: string;
   orderId: string;
   orderCode: string;
-  provider: "demo_escrow" | "payme" | "click";
+  provider: "demo_escrow" | "card_p2p" | "payme" | "click";
   providerTxId: string;
   grossAmountUsd: number;
   restaurantShareUsd: number;
@@ -148,7 +150,11 @@ export interface OrderRecord {
   escrowStatus: "held" | "released" | "refunded" | "disputed_hold";
   pinIssueFlagged: boolean;
   sourceChannel: "web" | "voice_ai";
+  paymentMethod: PaymentMethod;
+  paymentRef: string | null;
   createdAt: string;
+  cancelDeadlineAt: string;
+  cancelledAt: string | null;
   pickedUpAt: string | null;
   deliveredAt: string | null;
 }
@@ -486,7 +492,11 @@ function buildSeedState() {
       escrowStatus: "held",
       pinIssueFlagged: false,
       sourceChannel: "voice_ai",
+      paymentMethod: "card_p2p",
+      paymentRef: "PILOT-101",
       createdAt: mins(-12),
+      cancelDeadlineAt: mins(-9),
+      cancelledAt: null,
       pickedUpAt: null,
       deliveredAt: null,
     },
@@ -841,6 +851,8 @@ class LiveCampusStore {
     fulfillmentMode?: FulfillmentMode;
     bringOwnContainer?: boolean;
     sourceChannel?: "web" | "voice_ai";
+    paymentMethod?: PaymentMethod;
+    paymentRef?: string;
   }) {
     const enriched = this.getEnrichedBatches().find((b) => b.id === params.batchId && b.remainingQty > 0);
     if (!enriched) throw new Error("Batch not found or sold out");
@@ -863,8 +875,24 @@ class LiveCampusStore {
     const pin = String(1000 + Math.floor(Math.random() * 9000));
     const codeNum = 100 + this.orders.length + 1;
 
+    const sourceChannel: "web" | "voice_ai" = params.sourceChannel === "voice_ai" ? "voice_ai" : "web";
+    const allowedMethods: PaymentMethod[] = ["card_p2p", "payme", "click", "demo_escrow"];
+    const paymentMethod: PaymentMethod =
+      params.paymentMethod && allowedMethods.includes(params.paymentMethod)
+        ? params.paymentMethod
+        : sourceChannel === "voice_ai"
+        ? "demo_escrow"
+        : "card_p2p";
+    const paymentRef = typeof params.paymentRef === "string" && params.paymentRef.trim()
+      ? params.paymentRef.trim().slice(0, 64)
+      : null;
+
+    const createdMs = Date.now();
+    const createdAtIso = new Date(createdMs).toISOString();
+    const cancelDeadlineIso = new Date(createdMs + ORDER_CANCEL_WINDOW_MS).toISOString();
+
     const order: OrderRecord = {
-      id: `ord-${Date.now()}`,
+      id: `ord-${createdMs}`,
       orderCode: `SF-${codeNum}`,
       batchId: enriched.id,
       batchTitle: enriched.title,
@@ -886,8 +914,12 @@ class LiveCampusStore {
       status: mode === "student_delivery" ? (activeCourier ? "courier_assigned" : "batched_for_courier") : "reserved",
       escrowStatus: "held",
       pinIssueFlagged: false,
-      sourceChannel: params.sourceChannel ?? "web",
-      createdAt: new Date().toISOString(),
+      sourceChannel,
+      paymentMethod,
+      paymentRef,
+      createdAt: createdAtIso,
+      cancelDeadlineAt: cancelDeadlineIso,
+      cancelledAt: null,
       pickedUpAt: null,
       deliveredAt: null,
     };
@@ -899,13 +931,12 @@ class LiveCampusStore {
     const foodNet = Math.max(0, subtotal - ecoDiscountUsd);
     const platformCommissionUsd = Math.round(foodNet * commRate * 100) / 100;
     const restaurantShareUsd = Math.round((foodNet - platformCommissionUsd) * 100) / 100;
-    const nowIso = new Date().toISOString();
     const paymentRecord: PaymentRecord = {
-      id: `pay-${Date.now()}`,
+      id: `pay-${createdMs}`,
       orderId: order.id,
       orderCode: order.orderCode,
-      provider: "demo_escrow",
-      providerTxId: `ESC-${order.orderCode}`,
+      provider: paymentMethod,
+      providerTxId: paymentRef ? `P2P-${paymentRef}` : `ESC-${order.orderCode}`,
       grossAmountUsd: order.totalPaidUsd,
       restaurantShareUsd,
       platformCommissionUsd,
@@ -913,8 +944,8 @@ class LiveCampusStore {
       refundedAmountUsd: 0,
       payoutBatchId: null,
       status: "held",
-      createdAt: nowIso,
-      updatedAt: nowIso,
+      createdAt: createdAtIso,
+      updatedAt: createdAtIso,
     };
     this.payments.unshift(paymentRecord);
     void syncOrderAndPaymentToSupabase({
@@ -925,13 +956,86 @@ class LiveCampusStore {
       providerTxId: paymentRecord.providerTxId,
     });
 
-    this.addAudit("ORDER_CREATED", "order", order.id, `${order.orderCode} (${mode}) held $${order.totalPaidUsd.toFixed(2)} in Escrow.`);
+    this.addAudit(
+      "ORDER_CREATED",
+      "order",
+      order.id,
+      `${order.orderCode} (${mode}, ${paymentMethod}${paymentRef ? `:${paymentRef}` : ""}) held $${order.totalPaidUsd.toFixed(2)}. Cancel deadline: ${cancelDeadlineIso}.`
+    );
+    return order;
+  }
+
+  cancelOrder(orderId: string) {
+    const order = this.orders.find((o) => o.id === orderId || o.orderCode === orderId);
+    if (!order) {
+      throw new HttpError(404, "ORDER_NOT_FOUND", "Buyurtma topilmadi.");
+    }
+    if (order.status === "cancelled") {
+      throw new HttpError(409, "ALREADY_CANCELLED", "Bu buyurtma allaqachon bekor qilingan.");
+    }
+    if (
+      order.status === "picked_up" ||
+      order.status === "delivered" ||
+      order.status === "refunded" ||
+      order.status === "disputed"
+    ) {
+      throw new HttpError(
+        409,
+        "CANCEL_LOCKED_STATUS",
+        "Taom olib ketilgan yoki yakunlangan — buyurtmani bekor qilib bo'lmaydi."
+      );
+    }
+
+    const deadlineMs = new Date(order.cancelDeadlineAt).getTime();
+    if (!Number.isFinite(deadlineMs) || Date.now() > deadlineMs) {
+      throw new HttpError(
+        409,
+        "CANCEL_WINDOW_EXPIRED",
+        "Bekor qilish muddati (3 daqiqa) tugagan — endi bekor qilib bo'lmaydi."
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    order.status = "cancelled";
+    order.escrowStatus = "refunded";
+    order.cancelledAt = nowIso;
+
+    const batch = this.batches.find((b) => b.id === order.batchId);
+    if (batch) {
+      batch.remainingQty = Math.min(batch.initialQty, batch.remainingQty + order.quantity);
+      if (batch.status === "sold_out" && batch.remainingQty > 0) {
+        batch.status = "active";
+      }
+    }
+
+    const payment = this.payments.find((p) => p.orderId === order.id || p.orderCode === order.orderCode);
+    if (payment) {
+      payment.status = "refunded";
+      payment.refundedAmountUsd = payment.grossAmountUsd;
+      payment.updatedAt = nowIso;
+    }
+
+    void syncRefundToSupabase({
+      orderCode: order.orderCode,
+      amountUsd: order.totalPaidUsd,
+      reason: "Student cancelled within 3-minute window",
+    });
+
+    this.addAudit(
+      "ORDER_CANCELLED_BY_STUDENT",
+      "order",
+      order.id,
+      `${order.orderCode} cancelled within 3-min window. Stock restored (+${order.quantity}).`
+    );
     return order;
   }
 
   confirmPickupQr(orderId: string) {
     const order = this.orders.find((o) => o.id === orderId || o.orderCode === orderId);
     if (!order) throw new Error("Order not found");
+    if (order.status === "cancelled") {
+      throw new HttpError(409, "ORDER_CANCELLED", "Cancelled order cannot be picked up or delivered.");
+    }
     order.status = "picked_up";
     order.pickedUpAt = new Date().toISOString();
     this.addAudit("HANDSHAKE_1_PICKUP_QR", "order", order.id, `Courier verified pickup QR ${order.pickupQrCode} at ${order.restaurantName}.`);
@@ -941,6 +1045,9 @@ class LiveCampusStore {
   verifyDeliveryPin(orderId: string, pin: string) {
     const order = this.orders.find((o) => o.id === orderId || o.orderCode === orderId);
     if (!order) throw new Error("Order not found");
+    if (order.status === "cancelled") {
+      throw new HttpError(409, "ORDER_CANCELLED", "Cancelled order cannot be picked up or delivered.");
+    }
     if (order.status === "delivered") {
       throw new Error("Order is already delivered.");
     }

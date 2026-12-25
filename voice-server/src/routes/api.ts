@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { config } from "../config.js";
-import { store } from "../store.js";
+import { HttpError, store } from "../store.js";
 import {
   runVoiceTurn,
   synthesizeVoiceAudio,
@@ -77,22 +77,47 @@ export function createApiRouter(broadcastState: () => void): Router {
     }
   });
 
-  router.post("/api/orders/:id/pickup", (req, res) => {
+  router.post("/api/orders/:id/cancel", (req, res) => {
     try {
-      const order = store.confirmPickupQr(req.params.id);
+      const orderId = String(req.params.id ?? "");
+      const order = store.cancelOrder(orderId);
       broadcastState();
       res.json({ ...order, state: store.getSnapshot() });
     } catch (err) {
+      if (err instanceof HttpError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        return;
+      }
+      res.status(400).json({ error: err instanceof Error ? err.message : "Cancel failed" });
+    }
+  });
+
+  router.post("/api/orders/:id/pickup", (req, res) => {
+    try {
+      const orderId = String(req.params.id ?? "");
+      const order = store.confirmPickupQr(orderId);
+      broadcastState();
+      res.json({ ...order, state: store.getSnapshot() });
+    } catch (err) {
+      if (err instanceof HttpError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        return;
+      }
       res.status(400).json({ error: err instanceof Error ? err.message : "Pickup QR failed" });
     }
   });
 
   router.post("/api/orders/:id/deliver", (req, res) => {
     try {
-      const order = store.verifyDeliveryPin(req.params.id, String(req.body.pin ?? ""));
+      const orderId = String(req.params.id ?? "");
+      const order = store.verifyDeliveryPin(orderId, String(req.body.pin ?? ""));
       broadcastState();
       res.json({ ...order, state: store.getSnapshot() });
     } catch (err) {
+      if (err instanceof HttpError) {
+        res.status(err.statusCode).json({ error: err.message, code: err.code });
+        return;
+      }
       res.status(400).json({ error: err instanceof Error ? err.message : "Delivery PIN failed" });
     }
   });

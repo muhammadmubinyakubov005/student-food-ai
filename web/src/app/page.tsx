@@ -229,8 +229,10 @@ export default function StudentFoodAIApp() {
           ownContainer={s.ownContainer}
           courierOnline={s.courier.isOnline}
           smsBusyOrderId={s.smsBusyOrderId}
+          cancelBusyOrderId={s.cancelBusyOrderId}
           onToggleContainer={s.setOwnContainer}
-          onReserve={(id, mode) => void s.handleReserve(id, mode)}
+          onReserve={(id, mode, payment) => void s.handleReserve(id, mode, payment)}
+          onCancelOrder={(id) => void s.handleCancelOrder(id)}
           onSendOrderPinSms={(order) => void s.handleSendOrderPinSms(order)}
         />
       ) : (

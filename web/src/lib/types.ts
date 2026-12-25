@@ -76,9 +76,22 @@ export interface OrderItem {
   pickupQrCode: string;
   deliveryPin: string;
   courierName: string | null;
-  status: "reserved" | "batched_for_courier" | "courier_assigned" | "picked_up" | "delivered" | "disputed" | "refunded";
+  status:
+    | "reserved"
+    | "batched_for_courier"
+    | "courier_assigned"
+    | "picked_up"
+    | "delivered"
+    | "disputed"
+    | "refunded"
+    | "cancelled";
   escrowStatus: "held" | "released" | "refunded" | "disputed_hold";
   pinIssueFlagged: boolean;
+  paymentMethod?: "card_p2p" | "payme" | "click" | "demo_escrow";
+  paymentRef?: string | null;
+  createdAt?: string;
+  cancelDeadlineAt?: string;
+  cancelledAt?: string | null;
 }
 
 export interface DisputeCase {
@@ -144,7 +157,7 @@ export interface PaymentItem {
   id: string;
   orderId: string;
   orderCode: string;
-  provider: "demo_escrow" | "payme" | "click";
+  provider: "demo_escrow" | "card_p2p" | "payme" | "click";
   providerTxId: string;
   grossAmountUsd: number;
   restaurantShareUsd: number;
