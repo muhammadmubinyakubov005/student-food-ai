@@ -136,7 +136,11 @@ function executeTool(name: string, args: Record<string, unknown>) {
       });
     }
     case "search_student_meals": {
-      return store.searchMeals(Number(args.max_budget_usd ?? 5), String(args.query ?? ""));
+      const meals = store.searchMeals(Number(args.max_budget_usd ?? 5), String(args.query ?? ""));
+      return meals.map((m) => ({
+        ...m,
+        current_price_uzs: Math.round((Number(m.currentPrice ?? 0) * 12900) / 500) * 500,
+      }));
     }
     case "create_student_order": {
       return store.createOrder({
@@ -541,6 +545,42 @@ export async function transcribeAudioBuffer(
  * Executes one conversational turn using the official @google/genai Interactions API
  * with a strict 10-second timeout so Twilio webhooks never hang.
  */
+function formatUzsFromUsd(usd: number): string {
+  const uzs = Math.round((Number(usd || 0) * 12900) / 500) * 500;
+  return `${uzs.toString().replace(/\B(?=(\d{3})+(?!\d))/g, " ")} so'm`;
+}
+
+function buildToolFallbackReply(
+  fnName: string,
+  toolResult: unknown,
+  lang: VoiceLang,
+  currency: "UZS" | "USD"
+): string {
+  if (fnName === "search_student_meals" && Array.isArray(toolResult)) {
+    if (toolResult.length === 0) {
+      return lang === "uz"
+        ? "Afsuski, bu budjetga mos hozircha issiq taom topilmadi."
+        : "No matching surplus meals found under that budget right now.";
+    }
+    const top = toolResult.slice(0, 2) as Array<{
+      title?: string;
+      restaurantName?: string;
+      currentPrice?: number;
+    }>;
+    const items = top.map((m) => {
+      const priceLabel =
+        currency === "UZS"
+          ? formatUzsFromUsd(Number(m.currentPrice ?? 0))
+          : `$${Number(m.currentPrice ?? 0).toFixed(2)}`;
+      return `${m.title ?? "Taom"} (${m.restaurantName ?? ""}, ${priceLabel})`;
+    });
+    return lang === "uz"
+      ? `Hozir mavjud taomlar: ${items.join(" va ")}. Qaysi birini band qilamiz?`
+      : `Available right now: ${items.join(" and ")}. Would you like to reserve one?`;
+  }
+  return lang === "uz" ? "So'rovingiz bajarildi!" : "Action completed.";
+}
+
 export async function runVoiceTurn(params: {
   role: VoiceRole;
   userPrompt: string;
@@ -598,9 +638,13 @@ export async function runVoiceTurn(params: {
         VOICE_TIMEOUT_MS
       );
 
-      console.log(`[VoiceAI] done ms=${Date.now() - startedAt} usedFallback=false tool=${fnName}`);
+      const rawReply = finalInteraction.output_text?.trim();
+      const replyText = rawReply
+        ? rawReply
+        : buildToolFallbackReply(fnName, toolResult, lang, currency);
+      console.log(`[VoiceAI] done ms=${Date.now() - startedAt} usedFallback=false tool=${fnName} synthesized=${!rawReply}`);
       return {
-        replyText: finalInteraction.output_text ?? "Action completed.",
+        replyText,
         toolUsed: fnName,
         interactionId: finalInteraction.id,
         usedFallback: false,
