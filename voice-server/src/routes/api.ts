@@ -1,7 +1,13 @@
 import { Router } from "express";
 import { config } from "../config.js";
 import { store } from "../store.js";
-import { runVoiceTurn, synthesizeVoiceAudio, VoiceLang, VoiceRole } from "../geminiTools.js";
+import {
+  runVoiceTurn,
+  synthesizeVoiceAudio,
+  transcribeAudioBuffer,
+  VoiceLang,
+  VoiceRole,
+} from "../geminiTools.js";
 import { requireAdminAuth } from "../middleware/security.js";
 import { getSupabasePersistenceStatus } from "../supabaseSync.js";
 
@@ -275,6 +281,23 @@ export function createApiRouter(broadcastState: () => void): Router {
       return;
     }
     res.json({ ok: true, ...tts });
+  });
+
+  router.post("/api/voice/transcribe", async (req, res) => {
+    const audioBase64 = String(req.body?.audioBase64 ?? "").trim();
+    const mimeType = String(req.body?.mimeType ?? "audio/wav").trim() || "audio/wav";
+    const lang: VoiceLang = req.body?.lang === "en" ? "en" : "uz";
+    if (!audioBase64) {
+      res.status(400).json({ error: "audioBase64 is required" });
+      return;
+    }
+    const audioBuffer = Buffer.from(audioBase64, "base64");
+    const stt = await transcribeAudioBuffer(audioBuffer, mimeType, lang);
+    if (!stt) {
+      res.status(503).json({ error: "Transcription unavailable or empty audio." });
+      return;
+    }
+    res.json({ ok: true, ...stt });
   });
 
   return router;

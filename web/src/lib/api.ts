@@ -411,7 +411,7 @@ export async function triggerOutboundCall(
     "/twilio/outbound",
     {
       method: "POST",
-      body: JSON.stringify({ to, role, lang, mode: "gather" }),
+      body: JSON.stringify({ to, role, lang, mode: "record" }),
     },
     12000
   );

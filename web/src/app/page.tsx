@@ -766,8 +766,8 @@ export default function StudentFoodAIApp() {
     if (res.ok && !res.simulated) {
       showToast(
         lang === "uz"
-          ? `${phone} ga qo'ng'iroq ketmoqda! Ko'targaningizda 5 soniyalik Twilio Trial xabaridan keyin telefonda 1 tugmasini bosing — AI o'zbek tilida gaplashadi!`
-          : `Calling ${phone} from +1 737-250-8034! After the 5s Twilio Trial message, press 1 on your keypad so Student Food AI starts speaking!`
+          ? `${phone} ga qo'ng'iroq ketmoqda! Twilio Trial xabaridan keyin 1 ni bosing, qisqa signal (bip) eshitilgach o'zbek yoki ingliz tilida bemalol gapiring!`
+          : `Calling ${phone} from +1 737-250-8034! Press 1 after the Twilio Trial message, wait for the short BEEP, then speak in Uzbek or English!`
       );
       setTranscript((prev) => [
         ...prev,

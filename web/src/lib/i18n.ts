@@ -353,7 +353,7 @@ export const I18N: Record<Lang, UiStrings> = {
     sendSmsPinBtn: "Test SMS PIN",
     callRoleHint: "Instant marketplace update on live call",
     trialHint:
-      "When you pick up, Twilio Trial plays a mandatory 5-second English notice — press 1 on your keypad, and Student Food AI will speak with you live in your selected language!",
+      "When you pick up, press 1 after the 5-second Twilio Trial notice — wait for the short BEEP after the greeting, then speak in Uzbek or English (powered by Gemini Native Audio)!",
     quickPresetsLabel: "Quick Demo:",
     promptPlaceholder: "Speak or type what the caller says (press Enter to run)...",
     micBtn: "Mic",
@@ -663,7 +663,7 @@ export const I18N: Record<Lang, UiStrings> = {
     sendSmsPinBtn: "SMS PIN sinash",
     callRoleHint: "Qo'ng'iroq paytida bozor jonli yangilanadi",
     trialHint:
-      "Qo'ng'iroqni ko'targaningizda Twilio Trial 5 soniyalik inglizcha ogohlantirish aytadi — telefonda 1 tugmasini bosing, shundan keyin Student Food AI siz bilan o'zbek tilida jonli gaplashadi!",
+      "Ko'targaningizda Twilio Trial xabaridan keyin 1 tugmasini bosing, salomlashuvdan keyingi qisqa signal (bip) eshitilgach o'zbek yoki ingliz tilida bemalol gapiring!",
     quickPresetsLabel: "Tez sinov:",
     promptPlaceholder: "Gapiring yoki buyruqni yozing (Enter — ishga tushirish)...",
     micBtn: "Mikrofon",

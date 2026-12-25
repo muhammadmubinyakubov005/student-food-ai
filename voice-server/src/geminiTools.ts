@@ -99,8 +99,8 @@ const VOICE_TOOLS = [
 function getSystemInstruction(role: VoiceRole, lang: VoiceLang = "en"): string {
   const langRule =
     lang === "uz"
-      ? "Reply ONLY in clear, natural, warm Uzbek (Latin script, no Russian/English mix unless dish or brand name). Write prices and codes naturally for speech (e.g., 'bir dollar to'qson sent', 'SF bir yuz bir'). Never read markdown symbols or asterisks."
-      : "Reply in clear, natural, warm English (1-2 short spoken sentences). Write prices naturally for speech. Never read markdown symbols, brackets, or asterisks.";
+      ? "Reply ONLY in clear, natural, warm Uzbek (Latin script, no Russian/English mix unless dish or brand name). Keep spoken replies concise (1-2 short sentences, under 180 characters) so phone audio responds quickly. Write prices and codes naturally for speech (e.g., 'bir dollar to'qson sent', 'SF bir yuz bir'). Never read markdown symbols or asterisks."
+      : "Reply in clear, natural, warm English. Keep spoken replies concise (1-2 short sentences, under 180 characters) so phone audio responds quickly. Write prices naturally for speech. Never read markdown symbols, brackets, or asterisks.";
   const base = `You are the real-time Twilio Voice AI coordinator for Student Food AI — a closed-loop campus marketplace connecting restaurants, verified students, and student couriers. ${langRule}`;
   if (role === "restaurant") {
     return `${base} You are speaking with a busy restaurant/choyxona owner closing soon. Capture dish name, portion quantity, closing minutes, storage type (hot/bakery/chilled), and allergens, then call publish_surplus_batch.`;
@@ -392,6 +392,128 @@ export async function synthesizeVoiceAudio(
       `[TTS] fallback to browser voice (${Date.now() - startedAt}ms): ${
         err instanceof Error ? err.message : String(err)
       }`
+    );
+    return null;
+  }
+}
+
+const STT_MODEL_NAME = "gemini-transcribe-1";
+const STT_TIMEOUT_MS = 10_000;
+const STT_CUSTOM_VOCAB = [
+  "Student Food AI",
+  "palov",
+  "osh",
+  "somsa",
+  "lag'mon",
+  "lagmon",
+  "pishiriq",
+  "halol",
+  "porsiya",
+  "buyurtma",
+  "kuryer",
+  "yotoqxona",
+  "Choyxona",
+  "plov",
+  "samsa",
+  "lagman",
+  "SF-101",
+];
+
+/**
+ * Transcribes raw telephony/browser audio (Uzbek, English, Russian) using
+ * gemini-transcribe-1 (v1beta, auto language detection) with gemini-3.5-flash-lite fallback.
+ */
+export async function transcribeAudioBuffer(
+  audioBuffer: Buffer,
+  mimeType = "audio/wav",
+  langHint: VoiceLang = "uz"
+): Promise<{ text: string; model: string } | null> {
+  const startedAt = Date.now();
+  const apiKey = config.geminiApiKey;
+  if (!apiKey || apiKey === "your_gemini_api_key_here" || audioBuffer.length < 400) {
+    return null;
+  }
+
+  const audioBase64 = audioBuffer.toString("base64");
+
+  // 1. Primary: dedicated speech-to-text model (gemini-transcribe-1 on v1beta)
+  try {
+    const aiBeta = new GoogleGenAI({
+      apiKey,
+      httpOptions: { apiVersion: "v1beta", timeout: STT_TIMEOUT_MS },
+    });
+
+    const interaction = await withTimeout(
+      aiBeta.interactions.create({
+        model: STT_MODEL_NAME,
+        store: false,
+        input: [
+          {
+            type: "audio",
+            data: audioBase64,
+            mime_type: mimeType,
+          },
+        ] as unknown as string,
+        generation_config: {
+          transcription_config: {
+            mode: "smart",
+            custom_vocabulary: STT_CUSTOM_VOCAB,
+          },
+        } as unknown as Record<string, unknown>,
+      }),
+      STT_TIMEOUT_MS
+    );
+
+    const text = String(interaction.output_text ?? "").trim();
+    if (text) {
+      console.log(
+        `[STT] ok model=${STT_MODEL_NAME} hint=${langHint} ms=${Date.now() - startedAt} text="${text.slice(0, 120)}"`
+      );
+      return { text, model: STT_MODEL_NAME };
+    }
+    console.warn(`[STT] empty output from ${STT_MODEL_NAME} ms=${Date.now() - startedAt}`);
+  } catch (err) {
+    console.warn(
+      `[STT] ${STT_MODEL_NAME} failed (${Date.now() - startedAt}ms): ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+  }
+
+  // 2. Fallback: multimodal audio transcription via configured fast model (gemini-3.5-flash-lite)
+  try {
+    const fallbackStart = Date.now();
+    const ai = new GoogleGenAI({ apiKey, httpOptions: { timeout: STT_TIMEOUT_MS } });
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model: MODEL_NAME,
+        store: false,
+        input: [
+          {
+            type: "text",
+            text: "Transcribe the exact spoken words from this phone audio (Uzbek, English, or Russian). Return ONLY the spoken transcript text with no commentary, or an empty string if there is only silence/noise.",
+          },
+          {
+            type: "audio",
+            data: audioBase64,
+            mime_type: mimeType,
+          },
+        ] as unknown as string,
+      }),
+      STT_TIMEOUT_MS
+    );
+
+    const text = String(interaction.output_text ?? "").trim();
+    if (text) {
+      console.log(
+        `[STT] ok fallback model=${MODEL_NAME} hint=${langHint} ms=${Date.now() - fallbackStart} text="${text.slice(0, 120)}"`
+      );
+      return { text, model: MODEL_NAME };
+    }
+    return null;
+  } catch (err) {
+    console.warn(
+      `[STT] fallback ${MODEL_NAME} failed: ${err instanceof Error ? err.message : String(err)}`
     );
     return null;
   }
