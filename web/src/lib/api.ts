@@ -117,6 +117,7 @@ export interface ApiResult<T> {
 export interface SimulateVoiceResponse {
   replyText: string;
   toolUsed?: string;
+  interactionId?: string;
   usedFallback?: boolean;
   audioBase64?: string;
   audioMimeType?: string;
@@ -390,13 +391,21 @@ export async function simulateVoiceTurn(
   role: VoiceRole,
   prompt: string,
   lang: "en" | "uz" = "en",
-  currency: "UZS" | "USD" = lang === "uz" ? "UZS" : "USD"
+  currency: "UZS" | "USD" = lang === "uz" ? "UZS" : "USD",
+  previousInteractionId?: string
 ): Promise<SimulateVoiceResponse | null> {
   const res = await fetchJson<SimulateVoiceResponse>(
     "/api/voice/simulate",
     {
       method: "POST",
-      body: JSON.stringify({ role, prompt, lang, currency, includeAudio: true }),
+      body: JSON.stringify({
+        role,
+        prompt,
+        lang,
+        currency,
+        includeAudio: true,
+        ...(previousInteractionId ? { previousInteractionId } : {}),
+      }),
     },
     26000
   );

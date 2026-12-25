@@ -293,17 +293,7 @@ export default function StandaloneRestaurantPage() {
         onRunVoice={(override) => void s.handleRunVoice(override)}
         onCallPhone={(phone) => void s.handleCallPhone(phone)}
         onSendSms={(phone) => void s.handleSendSms(phone)}
-        onClearTranscript={() =>
-          s.setTranscript([
-            {
-              speaker: "ai",
-              text:
-                s.lang === "uz"
-                  ? "Tarix tozalandi. Yangi taom haqida gapiring!"
-                  : "Cleared. Announce your next surplus meal!",
-            },
-          ])
-        }
+        onClearTranscript={s.clearVoiceChat}
         onToggleAudio={() => {
           if (s.audioEnabled) s.stopAiAudio();
           s.setAudioEnabled((a) => !a);

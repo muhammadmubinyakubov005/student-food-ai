@@ -114,7 +114,7 @@ function getSystemInstruction(
     return `${base} You are speaking with a busy restaurant/choyxona owner closing soon. Capture dish name, portion quantity, closing minutes, storage type (hot/bakery/chilled), and allergens, then call publish_surplus_batch.`;
   }
   if (role === "student") {
-    return `${base} You are the Student Voice Concierge. Help verified students search affordable surplus meals using search_student_meals and reserve them using create_student_order. Always mention the 4-digit delivery PIN or self-pickup QR code when an order is created.`;
+    return `${base} You are the Student Voice Concierge. Help verified students search affordable surplus meals using search_student_meals and reserve them using create_student_order. When the student confirms an offered meal (e.g., 'aha', 'ha', 'qil', 'buyurtma ber', 'band qil', 'bron qil', 'yes', 'book it'), IMMEDIATELY call create_student_order using the batch_id from the previous search_student_meals result (default quantity: 1, fulfillment_mode: 'self_pickup', bring_own_container: true). Never ask what meal they want again if you just recommended one! Always state the order code, Pickup QR, and 4-digit PIN in your confirmation reply.`;
   }
   if (role === "courier") {
     return `${base} You are dispatching a student runner (Campus Runner) on their walk back to the dorm. Offer the batch order, confirm acceptance with accept_courier_batch, remind them of Dual-Handshake (scan Pickup QR first, verify buyer PIN BEFORE handing over food), or verify a PIN with verify_delivery_pin.`;
@@ -577,6 +577,24 @@ function buildToolFallbackReply(
     return lang === "uz"
       ? `Hozir mavjud taomlar: ${items.join(" va ")}. Qaysi birini band qilamiz?`
       : `Available right now: ${items.join(" and ")}. Would you like to reserve one?`;
+  }
+  if (fnName === "create_student_order" && toolResult && typeof toolResult === "object") {
+    const ord = toolResult as {
+      orderCode?: string;
+      pickupQrCode?: string;
+      deliveryPin?: string;
+      totalPaidUsd?: number;
+      batchTitle?: string;
+    };
+    if (ord.orderCode) {
+      const priceLabel =
+        currency === "UZS"
+          ? formatUzsFromUsd(Number(ord.totalPaidUsd ?? 0))
+          : `$${Number(ord.totalPaidUsd ?? 0).toFixed(2)}`;
+      return lang === "uz"
+        ? `Buyurtma berildi! ${ord.orderCode} (${ord.batchTitle ?? "Taom"}), jami ${priceLabel}. Olish QR: ${ord.pickupQrCode ?? ""}, maxfiy PIN: ${ord.deliveryPin ?? ""}.`
+        : `Order confirmed! ${ord.orderCode} (${ord.batchTitle ?? "Meal"}), total ${priceLabel}. Pickup QR: ${ord.pickupQrCode ?? ""}, PIN: ${ord.deliveryPin ?? ""}.`;
+    }
   }
   return lang === "uz" ? "So'rovingiz bajarildi!" : "Action completed.";
 }

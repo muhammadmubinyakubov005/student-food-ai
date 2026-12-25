@@ -188,6 +188,7 @@ export function useMarketplaceState() {
   const [voiceEngineLabel, setVoiceEngineLabel] = useState<string>("Gemini 3.8 HD Voice");
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
+  const voiceInteractionIdRef = useRef<string | undefined>(undefined);
   const [transcript, setTranscript] = useState<VoiceTranscriptEntry[]>([
     {
       speaker: "ai",
@@ -981,15 +982,42 @@ export function useMarketplaceState() {
     };
   }, [stopAiAudio]);
 
+  useEffect(() => {
+    voiceInteractionIdRef.current = undefined;
+  }, [voiceRole]);
+
+  const clearVoiceChat = useCallback(() => {
+    voiceInteractionIdRef.current = undefined;
+    setTranscript([
+      {
+        speaker: "ai",
+        text:
+          lang === "uz"
+            ? "Tarix tozalandi. Savol bering!"
+            : "Cleared. Ask me anything!",
+      },
+    ]);
+  }, [lang]);
+
   const handleRunVoice = async (overridePrompt?: string) => {
     const prompt = (overridePrompt ?? voiceInput).trim();
     if (!prompt) return;
+    setVoiceInput("");
     stopAiAudio();
     setVoiceBusy(true);
     setTranscript((prev) => [...prev, { speaker: "caller", text: prompt }]);
 
-    const remote = await simulateVoiceTurn(voiceRole, prompt, lang, currency);
+    const remote = await simulateVoiceTurn(
+      voiceRole,
+      prompt,
+      lang,
+      currency,
+      voiceInteractionIdRef.current
+    );
     if (remote) {
+      if (remote.interactionId) {
+        voiceInteractionIdRef.current = remote.interactionId;
+      }
       applyRemoteSnapshot(remote.state);
       setTranscript((prev) => [
         ...prev,
@@ -998,6 +1026,13 @@ export function useMarketplaceState() {
           : []),
         { speaker: "ai", text: remote.replyText },
       ]);
+      if (remote.toolUsed === "create_student_order") {
+        showToast(
+          lang === "uz"
+            ? "Buyurtma yaratildi! 'Buyurtmalar' bo'limida QR va PIN tayyor."
+            : "Order reserved! Check Orders for your QR & PIN."
+        );
+      }
       playAiAudio(remote.replyText, lang, remote.audioBase64, remote.audioMimeType);
       setVoiceBusy(false);
       return;
@@ -1071,6 +1106,7 @@ export function useMarketplaceState() {
     voiceEngineLabel,
     transcript,
     setTranscript,
+    clearVoiceChat,
     handleSignOut,
     addBatch,
     handleReserve,

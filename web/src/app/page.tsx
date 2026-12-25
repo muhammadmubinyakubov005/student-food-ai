@@ -209,17 +209,7 @@ export default function StudentFoodAIApp() {
         onRunVoice={(override) => void s.handleRunVoice(override)}
         onCallPhone={(phone) => void s.handleCallPhone(phone)}
         onSendSms={(phone) => void s.handleSendSms(phone)}
-        onClearTranscript={() =>
-          s.setTranscript([
-            {
-              speaker: "ai",
-              text:
-                s.lang === "uz"
-                  ? "Tarix tozalandi. Savol bering!"
-                  : "Cleared. Ask me anything!",
-            },
-          ])
-        }
+        onClearTranscript={s.clearVoiceChat}
         onToggleAudio={() => {
           if (s.audioEnabled) s.stopAiAudio();
           s.setAudioEnabled((a) => !a);

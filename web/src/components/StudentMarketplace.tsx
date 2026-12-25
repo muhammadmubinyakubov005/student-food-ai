@@ -65,7 +65,6 @@ export function StudentMarketplace({
   const [sortBy, setSortBy] = useState<SortKey>("price");
 
   const onlineCouriersCount = couriers.filter((c) => c.isOnline).length;
-  const maxDiscount = batches.reduce((acc, b) => Math.max(acc, b.discountPercent), 0);
 
   const filteredBatches = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -91,106 +90,58 @@ export function StudentMarketplace({
   const filterKeys: FilterKey[] = ["all", "hot", "bakery", "halal", "under2"];
 
   return (
-    <section className="space-y-5">
-      {/* Visual Student Summary Strip */}
-      <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/75 p-3 text-center sm:p-4 sm:text-left">
-          <div className="text-xl font-bold text-emerald-400 sm:text-2xl">{batches.length}</div>
-          <div className="text-[11px] text-slate-400">
-            {lang === "uz" ? "Faol takliflar" : "Active Drops"}
-          </div>
-        </div>
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/75 p-3 text-center sm:p-4 sm:text-left">
-          <div className="text-xl font-bold text-amber-300 sm:text-2xl">-{maxDiscount}%</div>
-          <div className="text-[11px] text-slate-400">
-            {lang === "uz" ? "Maksimal chegirma" : "Top Discount"}
-          </div>
-        </div>
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/75 p-3 text-center sm:p-4 sm:text-left">
-          <div className="text-xl font-bold text-sky-400 sm:text-2xl">{orders.length}</div>
-          <div className="text-[11px] text-slate-400">
-            {lang === "uz" ? "Buyurtmalarim" : "My Orders"}
-          </div>
-        </div>
-      </div>
-
-      {/* Compact 3-Step Guide */}
-      <div className="grid gap-2 sm:grid-cols-3">
-        {t.studentTabs.guideSteps.map((step, i) => (
-          <div
-            key={step}
-            className="flex items-center gap-2 rounded-xl border border-slate-800/90 bg-slate-900/50 px-3.5 py-2 text-xs font-medium text-slate-300"
-          >
-            <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
-            <span>{step}</span>
-            {i === 2 && (
-              <span className="ml-auto rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                {onlineCouriersCount} {t.map.onlineCouriers}
-              </span>
-            )}
-          </div>
-        ))}
-      </div>
-
-      {/* Focused Student Sub-Navigation */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => setView("meals")}
-            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition ${
-              view === "meals"
-                ? "bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20"
-                : "border border-slate-700 bg-slate-800/70 text-slate-300 hover:bg-slate-800"
-            }`}
-          >
-            <UtensilsCrossed className="h-3.5 w-3.5" />
-            {t.studentTabs.meals} ({batches.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setView("orders")}
-            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition ${
-              view === "orders"
-                ? "bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20"
-                : "border border-slate-700 bg-slate-800/70 text-slate-300 hover:bg-slate-800"
-            }`}
-          >
-            <ShoppingBag className="h-3.5 w-3.5" />
-            {t.studentTabs.orders} ({orders.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setView("map")}
-            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition ${
-              view === "map"
-                ? "bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20"
-                : "border border-slate-700 bg-slate-800/70 text-slate-300 hover:bg-slate-800"
-            }`}
-          >
-            <MapPin className="h-3.5 w-3.5" />
-            {t.studentTabs.map} ({onlineCouriersCount})
-          </button>
-        </div>
-
-        {view === "meals" && (
-          <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300">
-            <input
-              type="checkbox"
-              checked={ownContainer}
-              onChange={(e) => onToggleContainer(e.target.checked)}
-              className="accent-emerald-500"
-            />
-            <Leaf className="h-4 w-4" /> {t.ecoBonus}
-          </label>
-        )}
+    <section className="space-y-4">
+      {/* Clean Single-Row 3-Tab Navigation */}
+      <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/75 p-1.5">
+        <button
+          type="button"
+          onClick={() => setView("meals")}
+          className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-[11px] font-bold transition sm:text-xs ${
+            view === "meals"
+              ? "bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20"
+              : "text-slate-300 hover:bg-slate-800"
+          }`}
+        >
+          <UtensilsCrossed className="h-3.5 w-3.5 shrink-0" />
+          <span>
+            {lang === "uz" ? "Taomlar" : "Meals"} ({batches.length})
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setView("orders")}
+          className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-[11px] font-bold transition sm:text-xs ${
+            view === "orders"
+              ? "bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20"
+              : "text-slate-300 hover:bg-slate-800"
+          }`}
+        >
+          <ShoppingBag className="h-3.5 w-3.5 shrink-0" />
+          <span>
+            {lang === "uz" ? "Buyurtmalar" : "Orders"} ({orders.length})
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setView("map")}
+          className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-[11px] font-bold transition sm:text-xs ${
+            view === "map"
+              ? "bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20"
+              : "text-slate-300 hover:bg-slate-800"
+          }`}
+        >
+          <MapPin className="h-3.5 w-3.5 shrink-0" />
+          <span>
+            {lang === "uz" ? "Xarita" : "Map"} ({onlineCouriersCount})
+          </span>
+        </button>
       </div>
 
       {/* VIEW 1: Surplus Meals Catalog */}
       {view === "meals" && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/60 p-3">
-            <div className="relative min-w-[220px] flex-1">
+        <div className="space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-slate-800 bg-slate-900/60 p-3">
+            <div className="relative min-w-[200px] flex-1">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
               <input
                 value={searchQuery}
@@ -221,17 +172,30 @@ export function StudentMarketplace({
               ))}
             </div>
 
-            <div className="flex items-center gap-2 text-xs text-slate-400">
-              <span>{t.sortLabel}</span>
-              <select
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as SortKey)}
-                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
-              >
-                <option value="price">{t.sortOptions.price}</option>
-                <option value="time">{t.sortOptions.time}</option>
-                <option value="distance">{t.sortOptions.distance}</option>
-              </select>
+            <div className="flex w-full flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2 text-xs sm:w-auto sm:border-t-0 sm:pt-0">
+              <label className="flex cursor-pointer items-center gap-1.5 text-emerald-300">
+                <input
+                  type="checkbox"
+                  checked={ownContainer}
+                  onChange={(e) => onToggleContainer(e.target.checked)}
+                  className="accent-emerald-500"
+                />
+                <Leaf className="h-3.5 w-3.5" />
+                <span>{lang === "uz" ? "O'z idishim (-5%)" : "Own box (-5%)"}</span>
+              </label>
+
+              <div className="flex items-center gap-1.5 text-slate-400">
+                <span>{t.sortLabel}</span>
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as SortKey)}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
+                >
+                  <option value="price">{t.sortOptions.price}</option>
+                  <option value="time">{t.sortOptions.time}</option>
+                  <option value="distance">{t.sortOptions.distance}</option>
+                </select>
+              </div>
             </div>
           </div>
 
