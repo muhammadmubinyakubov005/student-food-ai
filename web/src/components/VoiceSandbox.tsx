@@ -173,7 +173,7 @@ export function VoiceSandbox({
   onNotify,
 }: VoiceSandboxProps) {
   const t = I18N[lang];
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(false);
   const [activeTab, setActiveTab] = useState<SandboxTab>("ai");
   const [micActive, setMicActive] = useState(false);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);

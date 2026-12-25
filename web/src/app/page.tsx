@@ -1109,6 +1109,9 @@ export default function StudentFoodAIApp() {
         onClose={() => setAuthOpen(false)}
         onAuthChange={(user) => {
           setAuthUser(user);
+          if (user && user.source === "supabase" && user.role !== "admin") {
+            setRbacLocked(true);
+          }
           if (user && user.role !== "admin") {
             setActiveTab(user.role);
           }
@@ -1211,6 +1214,34 @@ export default function StudentFoodAIApp() {
         onChangeTimeShift={setTimeShiftMin}
         onNotify={showToast}
       />
+
+      {activeTab === "student" && authUser?.role === "student" && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-bold text-white">{authUser.fullName}</span>
+              {verifiedStudent?.studentIdCode && (
+                <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                  {verifiedStudent.studentIdCode}
+                </span>
+              )}
+            </div>
+            <div className="mt-0.5 truncate text-slate-300">
+              {authUser.email} ·{" "}
+              {lang === "uz"
+                ? `Faol buyurtmalar: ${orders.length}`
+                : `Active orders: ${orders.length}`}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAuthOpen(true)}
+            className="shrink-0 rounded-xl border border-slate-600 bg-slate-900/80 px-3 py-1.5 font-semibold text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300"
+          >
+            {lang === "uz" ? "Profil / Chiqish" : "Profile / Sign Out"}
+          </button>
+        </div>
+      )}
 
       {activeTab === "student" && (
         <StudentMarketplace
