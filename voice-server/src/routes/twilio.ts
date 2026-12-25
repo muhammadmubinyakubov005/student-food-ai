@@ -15,8 +15,8 @@ import { twilioSignatureMiddleware } from "../middleware/security.js";
 const AUDIO_CACHE_MAX = 80;
 const AUDIO_DEFAULT_TTL_MS = 15 * 60_000;
 const AUDIO_STATIC_TTL_MS = 60 * 60_000;
-const TTS_WEBHOOK_TIMEOUT_MS = 10_000;
-const TTS_PREWARM_TIMEOUT_MS = 18_000;
+const TTS_WEBHOOK_TIMEOUT_MS = 5500;
+const TTS_PREWARM_TIMEOUT_MS = 10_000;
 const RECORD_JOB_TTL_MS = 5 * 60_000;
 const RECORD_JOB_MAX = 100;
 
@@ -209,6 +209,14 @@ function getCachedAudio(id: string): Buffer | null {
   return entry.buf;
 }
 
+function buildFallbackSay(text: string, lang: VoiceLang): string {
+  const safe = escapeXml(text);
+  if (lang === "uz") {
+    return `<Say language="tr-TR" voice="Google.tr-TR-Standard-A">${safe}</Say>`;
+  }
+  return `<Say language="en-US" voice="Google.en-US-Neural2-F">${safe}</Say>`;
+}
+
 async function buildPromptTag(
   text: string,
   lang: VoiceLang,
@@ -249,7 +257,7 @@ async function buildPromptTag(
     if (timer) clearTimeout(timer);
   }
 
-  return `<Say voice="Polly.Joanna">${escapeXml(text)}</Say>`;
+  return buildFallbackSay(text, lang);
 }
 
 function buildRecordUrl(opts: {
@@ -579,12 +587,9 @@ export function createTwilioRouter(broadcastState: () => void): Router {
     });
     recordJobs.set(jobId, job);
 
-    const thinkingTag = await buildPromptTag(
-      THINKING_PROMPTS[lang],
-      lang,
-      `thinking-${lang}`,
-      AUDIO_STATIC_TTL_MS
-    );
+    const thinkingTag = getCachedAudio(`thinking-${lang}`)
+      ? `<Play>${escapeXml(`${config.publicUrl}/twilio/audio/thinking-${lang}.wav`)}</Play>`
+      : buildFallbackSay(THINKING_PROMPTS[lang], lang);
     const pollUrl = buildPollUrl({
       jobId,
       role,
@@ -864,37 +869,14 @@ export function createTwilioRouter(broadcastState: () => void): Router {
       return;
     }
 
-    // Pre-warm sequentially so Gemini TTS rate limits never spike concurrently while phone rings
-    void (async () => {
-      await buildPromptTag(
-        GREETINGS[lang][role],
-        lang,
-        `greet-${lang}-${role}`,
-        AUDIO_STATIC_TTL_MS,
-        TTS_PREWARM_TIMEOUT_MS
-      );
-      await buildPromptTag(
-        THINKING_PROMPTS[lang],
-        lang,
-        `thinking-${lang}`,
-        AUDIO_STATIC_TTL_MS,
-        TTS_PREWARM_TIMEOUT_MS
-      );
-      await buildPromptTag(
-        REPROMPTS[lang],
-        lang,
-        `reprompt-${lang}`,
-        AUDIO_STATIC_TTL_MS,
-        TTS_PREWARM_TIMEOUT_MS
-      );
-      await buildPromptTag(
-        GOODBYES[lang],
-        lang,
-        `goodbye-${lang}`,
-        AUDIO_STATIC_TTL_MS,
-        TTS_PREWARM_TIMEOUT_MS
-      );
-    })();
+    // Pre-warm only the greeting clip to avoid burning Gemini Free-Tier TTS RPM while ringing
+    void buildPromptTag(
+      GREETINGS[lang][role],
+      lang,
+      `greet-${lang}-${role}`,
+      AUDIO_STATIC_TTL_MS,
+      TTS_PREWARM_TIMEOUT_MS
+    );
 
     if (!config.twilio.isConfigured) {
       const simulated = store.addVoiceLog({
