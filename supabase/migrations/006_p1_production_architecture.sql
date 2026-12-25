@@ -264,6 +264,46 @@ REVOKE INSERT, UPDATE, DELETE ON public.orders, public.order_items FROM authenti
 REVOKE ALL ON public.users, public.students, public.couriers, public.voice_logs FROM anon;
 
 -- ----------------------------------------------------------------------------
+-- 5B. REALTIME PIN LEAK FIX & COMPLAINTS RLS HARDENING
+-- ----------------------------------------------------------------------------
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM pg_publication_tables
+        WHERE pubname = 'supabase_realtime'
+          AND schemaname = 'public'
+          AND tablename = 'orders'
+    ) THEN
+        ALTER PUBLICATION supabase_realtime DROP TABLE public.orders;
+    END IF;
+EXCEPTION WHEN undefined_object THEN
+    NULL;
+END $$;
+
+DROP POLICY IF EXISTS "orders_student_insert" ON public.orders;
+DROP POLICY IF EXISTS "order_items_student_insert" ON public.order_items;
+
+REVOKE ALL ON public.complaints FROM anon;
+REVOKE UPDATE, DELETE ON public.complaints FROM authenticated;
+
+DROP POLICY IF EXISTS "complaints_reporter_insert" ON public.complaints;
+CREATE POLICY "complaints_reporter_insert"
+    ON public.complaints FOR INSERT
+    TO authenticated
+    WITH CHECK (
+        EXISTS (
+            SELECT 1 FROM public.users u
+            WHERE u.id = reporter_user_id AND u.auth_user_id = (SELECT auth.uid())
+        )
+        AND status = 'open'
+        AND resolved_at IS NULL
+        AND resolution_note IS NULL
+        AND reviewed_by_admin IS NULL
+        AND appeal_state = 'none'
+    );
+
+-- ----------------------------------------------------------------------------
 -- 6. PIN RPC UPDATE: Allow 'confirmed' status alongside active pre-delivery states
 -- ----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.get_my_order_pin(p_order_id UUID)

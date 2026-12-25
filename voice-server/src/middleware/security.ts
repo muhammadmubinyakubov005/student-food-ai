@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
 import twilio from "twilio";
-import { config } from "../config.js";
+import { config, getWsSigningSecret, isProductionEnv, isTwilioSignatureEnforced } from "../config.js";
 import { getSupabaseAdmin } from "../supabaseClient.js";
 import { isPgConfigured } from "../db/pool.js";
 import { pgRepo } from "../db/repository.js";
@@ -232,7 +232,7 @@ export function signVoiceWsToken(role: string, lang: string, ttlSec = 300): stri
     "base64url"
   );
   const sig = crypto
-    .createHmac("sha256", config.security.wsSigningSecret)
+    .createHmac("sha256", getWsSigningSecret())
     .update(payload)
     .digest("base64url");
   return `${payload}.${sig}`;
@@ -254,7 +254,7 @@ export function verifyVoiceWsToken(token: string): {
   }
   const [payloadB64, providedSig] = parts;
   const expectedSig = crypto
-    .createHmac("sha256", config.security.wsSigningSecret)
+    .createHmac("sha256", getWsSigningSecret())
     .update(payloadB64)
     .digest("base64url");
 
@@ -289,6 +289,11 @@ export function securityHeaders(_req: Request, res: Response, next: NextFunction
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  if (isProductionEnv()) {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
   next();
 }
 
@@ -350,9 +355,17 @@ export function twilioSignatureMiddleware(
   next: NextFunction
 ): void {
   const reqWithSig = req as Request & { twilioSignatureValid?: boolean };
+  const enforce = isTwilioSignatureEnforced();
+  const authToken = (process.env.TWILIO_AUTH_TOKEN ?? config.twilio.authToken).trim();
 
-  if (!config.twilio.isConfigured) {
+  if (!authToken) {
     reqWithSig.twilioSignatureValid = false;
+    if (enforce) {
+      res.status(503).json({
+        error: "Twilio webhook verification is required but TWILIO_AUTH_TOKEN is not configured.",
+      });
+      return;
+    }
     next();
     return;
   }
@@ -365,12 +378,7 @@ export function twilioSignatureMiddleware(
   let isValid = false;
   if (signature) {
     try {
-      isValid = twilio.validateRequest(
-        config.twilio.authToken,
-        signature,
-        fullUrl,
-        params
-      );
+      isValid = twilio.validateRequest(authToken, signature, fullUrl, params);
     } catch {
       isValid = false;
     }
@@ -378,7 +386,7 @@ export function twilioSignatureMiddleware(
 
   reqWithSig.twilioSignatureValid = isValid;
 
-  if (config.twilio.enforceSignature && !isValid) {
+  if (enforce && !isValid) {
     res.status(403).json({ error: "Invalid Twilio webhook signature." });
     return;
   }

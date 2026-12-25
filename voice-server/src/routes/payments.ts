@@ -175,6 +175,26 @@ export function createPaymentsRouter(broadcastState: () => void): Router {
     }
 
     if (method === "CheckPerformTransaction") {
+      if (isPgConfigured()) {
+        try {
+          await pgRepo.checkGatewayOrder(
+            orderCode,
+            params.amount !== undefined ? Number(params.amount) : undefined
+          );
+        } catch (err) {
+          const code =
+            err instanceof HttpError && err.code === "AMOUNT_MISMATCH" ? -31001 : -31050;
+          res.status(err instanceof HttpError ? err.statusCode : 400).json({
+            jsonrpc: "2.0",
+            id: rpcId,
+            error: {
+              code,
+              message: err instanceof Error ? err.message : "Order check failed",
+            },
+          });
+          return;
+        }
+      }
       res.json({
         jsonrpc: "2.0",
         id: rpcId,
@@ -192,6 +212,26 @@ export function createPaymentsRouter(broadcastState: () => void): Router {
           error: { code: -32602, message: "Transaction id is required" },
         });
         return;
+      }
+      if (isPgConfigured()) {
+        try {
+          await pgRepo.checkGatewayOrder(
+            orderCode,
+            params.amount !== undefined ? Number(params.amount) : undefined
+          );
+        } catch (err) {
+          const code =
+            err instanceof HttpError && err.code === "AMOUNT_MISMATCH" ? -31001 : -31050;
+          res.status(err instanceof HttpError ? err.statusCode : 400).json({
+            jsonrpc: "2.0",
+            id: rpcId,
+            error: {
+              code,
+              message: err instanceof Error ? err.message : "Order check failed",
+            },
+          });
+          return;
+        }
       }
       res.json({
         jsonrpc: "2.0",
@@ -316,6 +356,28 @@ export function createPaymentsRouter(broadcastState: () => void): Router {
     }
 
     if (action === 0) {
+      if (isPgConfigured()) {
+        try {
+          await pgRepo.checkGatewayOrder(
+            merchantTransId,
+            amountRaw !== undefined ? Number(amountRaw) : undefined
+          );
+        } catch (err) {
+          const clickErr =
+            err instanceof HttpError && err.code === "ORDER_NOT_FOUND"
+              ? -5
+              : err instanceof HttpError && err.code === "ORDER_NOT_PAYABLE"
+              ? -9
+              : -2;
+          res.status(err instanceof HttpError ? err.statusCode : 400).json({
+            click_trans_id: clickTransId,
+            merchant_trans_id: merchantTransId,
+            error: clickErr,
+            error_note: err instanceof Error ? err.message : "Order check failed",
+          });
+          return;
+        }
+      }
       res.json({
         click_trans_id: clickTransId,
         merchant_trans_id: merchantTransId,

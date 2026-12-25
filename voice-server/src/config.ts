@@ -27,11 +27,12 @@ const supabasePublishableKey = (
   ""
 ).trim();
 const adminApiKey = (process.env.ADMIN_API_KEY ?? "").trim();
+const fallbackDevWsSecret = crypto.randomBytes(32).toString("hex");
 const wsSigningSecret =
-  (process.env.WS_SIGNING_SECRET ?? twilioAuthToken).trim() ||
-  crypto.randomBytes(32).toString("hex");
+  (process.env.WS_SIGNING_SECRET ?? twilioAuthToken).trim() || fallbackDevWsSecret;
 
-const defaultCorsOrigins = [
+const defaultProdCorsOrigins = ["https://student-food-ai.vercel.app"];
+const defaultDevCorsOrigins = [
   "https://student-food-ai.vercel.app",
   "http://localhost:3000",
   "http://127.0.0.1:3000",
@@ -40,7 +41,7 @@ const extraCorsOrigins = (process.env.CORS_ORIGINS ?? "")
   .split(",")
   .map((o) => o.trim().replace(/\/$/, ""))
   .filter(Boolean);
-const corsOrigins = Array.from(new Set([...defaultCorsOrigins, ...extraCorsOrigins]));
+const corsOrigins = Array.from(new Set([...defaultDevCorsOrigins, ...extraCorsOrigins]));
 
 export const config = {
   port,
@@ -84,6 +85,41 @@ export const config = {
 
 export function isProductionEnv(): boolean {
   return (process.env.NODE_ENV ?? "").trim().toLowerCase() === "production";
+}
+
+export function getCorsOrigins(): string[] {
+  const base = isProductionEnv() ? defaultProdCorsOrigins : defaultDevCorsOrigins;
+  const extras = (process.env.CORS_ORIGINS ?? "")
+    .split(",")
+    .map((o) => o.trim().replace(/\/$/, ""))
+    .filter(Boolean);
+  return Array.from(new Set([...base, ...extras]));
+}
+
+export function isTwilioSignatureEnforced(): boolean {
+  return (
+    isProductionEnv() ||
+    (process.env.TWILIO_ENFORCE_SIGNATURE ?? "").trim().toLowerCase() === "true"
+  );
+}
+
+export function getWsSigningSecret(): string {
+  const configured = (process.env.WS_SIGNING_SECRET ?? process.env.TWILIO_AUTH_TOKEN ?? "").trim();
+  return configured || fallbackDevWsSecret;
+}
+
+export function assertProductionSecurityConfig(): void {
+  if (!isProductionEnv()) return;
+  const configuredWsSecret = (
+    process.env.WS_SIGNING_SECRET ??
+    process.env.TWILIO_AUTH_TOKEN ??
+    ""
+  ).trim();
+  if (!configuredWsSecret) {
+    throw new Error(
+      "FATAL: WS_SIGNING_SECRET (or TWILIO_AUTH_TOKEN) is required in production."
+    );
+  }
 }
 
 export function getPaymentSecrets() {

@@ -1,5 +1,8 @@
 import { GoogleGenAI } from "@google/genai";
-import { config } from "./config.js";
+import { config, isProductionEnv } from "./config.js";
+import { isPgConfigured } from "./db/pool.js";
+import { pgRepo } from "./db/repository.js";
+import type { AuthActor } from "./middleware/security.js";
 import { store, StorageType } from "./store.js";
 
 export type VoiceRole = "restaurant" | "student" | "courier" | "safety_check";
@@ -130,15 +133,105 @@ const ROLE_TOOL_ALLOWLIST: Record<VoiceRole, Set<string>> = {
   safety_check: new Set(["escalate_dispute_or_delay"]),
 };
 
-function executeTool(
+async function executeTool(
   name: string,
   args: Record<string, unknown>,
   role: VoiceRole,
-  studentAuthUserId?: string | null
-) {
+  options?: {
+    studentAuthUserId?: string | null;
+    actor?: AuthActor;
+    allowMutations?: boolean;
+  }
+): Promise<unknown> {
   if (!ROLE_TOOL_ALLOWLIST[role]?.has(name)) {
     return { error: `Forbidden: tool '${name}' is not allowed for role '${role}'.` };
   }
+
+  const usePg = isPgConfigured() || isProductionEnv();
+  const actor = options?.actor;
+  const allowMutations = options?.allowMutations !== false;
+  const isMutating = name !== "search_student_meals";
+
+  if (usePg) {
+    if (name === "search_student_meals") {
+      const meals = await pgRepo.searchActiveBatches(
+        Number(args.max_budget_usd ?? 5),
+        String(args.query ?? "")
+      );
+      return meals.map((m) => ({
+        ...m,
+        current_price_uzs: Math.round((Number(m.currentPrice ?? 0) * 12900) / 500) * 500,
+      }));
+    }
+
+    if (!allowMutations || !actor || !actor.authenticated || !actor.isActive) {
+      return { error: "Authentication required for voice mutations." };
+    }
+
+    try {
+      switch (name) {
+        case "publish_surplus_batch": {
+          if (actor.role !== "restaurant" && actor.role !== "admin") {
+            return { error: "Forbidden: only restaurants or admins may publish batches." };
+          }
+          return await pgRepo.publishBatch(actor, {
+            title: String(args.title ?? "Evening Fresh Combo"),
+            quantity: Number(args.quantity ?? 6),
+            originalPrice: Number(args.original_price ?? 4.0),
+            minutesUntilClose: Number(args.minutes_until_close ?? 90),
+            storageType: (args.storage_type as StorageType) ?? "hot",
+            dietaryTags: Array.isArray(args.dietary_tags) ? args.dietary_tags.map(String) : [],
+            allergens: Array.isArray(args.allergens) ? args.allergens.map(String) : [],
+            sourceChannel: "voice_ai",
+          });
+        }
+        case "create_student_order": {
+          if (actor.role !== "student" && actor.role !== "courier" && actor.role !== "admin") {
+            return { error: "Forbidden: only students or couriers may place orders." };
+          }
+          return await pgRepo.createOrder(actor, {
+            batchId: String(args.batch_id ?? ""),
+            quantity: Math.min(2, Math.max(1, Number(args.quantity ?? 1))),
+            fulfillmentMode:
+              (args.fulfillment_mode as "self_pickup" | "student_delivery") ?? "self_pickup",
+            bringOwnContainer: Boolean(args.bring_own_container),
+            studentDorm: String(args.student_dorm ?? "Dorm #3, Room 210"),
+            paymentMethod: "card_p2p",
+            sourceChannel: "voice_ai",
+          });
+        }
+        case "accept_courier_batch": {
+          const orderId = await pgRepo.findOrderIdByCodeOrId(String(args.order_code ?? ""));
+          if (!orderId) return { error: `Order not found: ${String(args.order_code ?? "")}` };
+          return await pgRepo.acceptOrderAsCourier(actor, orderId);
+        }
+        case "verify_delivery_pin": {
+          const orderId = await pgRepo.findOrderIdByCodeOrId(String(args.order_code ?? ""));
+          if (!orderId) return { error: `Order not found: ${String(args.order_code ?? "")}` };
+          return await pgRepo.verifyDeliveryPin(actor, orderId, String(args.pin ?? ""));
+        }
+        case "escalate_dispute_or_delay": {
+          const orderId = await pgRepo.findOrderIdByCodeOrId(String(args.order_code ?? ""));
+          if (!orderId) return { error: `Order not found: ${String(args.order_code ?? "")}` };
+          return await pgRepo.transitionOrder(
+            actor,
+            orderId,
+            "disputed",
+            String(args.reason ?? "Voice safety escalation")
+          );
+        }
+        default:
+          return { error: `Unknown tool: ${name}` };
+      }
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : "Voice tool execution failed." };
+    }
+  }
+
+  if (isMutating && !allowMutations) {
+    return { error: "Authentication required for voice mutations." };
+  }
+
   switch (name) {
     case "publish_surplus_batch": {
       return store.publishBatch({
@@ -166,7 +259,7 @@ function executeTool(
         fulfillmentMode: (args.fulfillment_mode as "self_pickup" | "student_delivery") ?? "self_pickup",
         bringOwnContainer: Boolean(args.bring_own_container),
         studentDorm: String(args.student_dorm ?? "Dorm #3, Room 210"),
-        studentAuthUserId: studentAuthUserId ?? null,
+        studentAuthUserId: options?.studentAuthUserId ?? null,
         sourceChannel: "voice_ai",
       });
     }
@@ -195,14 +288,19 @@ export interface VoiceTurnResult {
  * Fallback deterministic intent parser so local judge/dev testing works even
  * before GEMINI_API_KEY is added to voice-server/.env.
  */
-function runLocalFallback(
+async function runLocalFallback(
   role: VoiceRole,
   prompt: string,
   lang: VoiceLang = "en",
-  studentAuthUserId?: string | null
-): VoiceTurnResult {
+  options?: {
+    studentAuthUserId?: string | null;
+    actor?: AuthActor;
+    allowMutations?: boolean;
+  }
+): Promise<VoiceTurnResult> {
   const lower = prompt.toLowerCase();
   const isUz = lang === "uz";
+  const usePg = isPgConfigured() || isProductionEnv();
 
   if (role === "restaurant") {
     const qtyMatch = prompt.match(/(\d+)\s*(portion|porsiya|box|samsa|osh|plov|lagman|manti|piece|ta)?/i);
@@ -215,16 +313,31 @@ function runLocalFallback(
       lower.includes("bakery") || lower.includes("pastry") || lower.includes("bread") || lower.includes("pishiriq") ? "Evening Mystery Bakery Box" :
       lower.includes("lagman") ? "Hot Lagman Bowl" :
       "Evening Samarkand Plov";
-    const batch = store.publishBatch({
-      title: dish,
-      quantity: qty,
-      originalPrice: lower.includes("samsa") || lower.includes("somsa") ? 2.8 : 4.2,
-      minutesUntilClose: minsLeft,
-      storageType: lower.includes("bakery") || lower.includes("samsa") || lower.includes("somsa") ? "bakery" : "hot",
-      dietaryTags: [],
-      allergens: lower.includes("bakery") ? ["gluten", "dairy"] : [],
-      sourceChannel: "voice_ai",
-    });
+    const result = await executeTool(
+      "publish_surplus_batch",
+      {
+        title: dish,
+        quantity: qty,
+        original_price: lower.includes("samsa") || lower.includes("somsa") ? 2.8 : 4.2,
+        minutes_until_close: minsLeft,
+        storage_type: lower.includes("bakery") || lower.includes("samsa") || lower.includes("somsa") ? "bakery" : "hot",
+        dietary_tags: [],
+        allergens: lower.includes("bakery") ? ["gluten", "dairy"] : [],
+      },
+      role,
+      options
+    );
+    const errMsg = (result as { error?: string } | null)?.error;
+    if (errMsg) {
+      return { replyText: errMsg, toolUsed: "publish_surplus_batch", usedFallback: true };
+    }
+    const batch = result as {
+      initialQty: number;
+      title: string;
+      currentPrice: number;
+      discountPercent: number;
+      minPrice: number;
+    };
     return {
       replyText: isUz
         ? `Tushundim! ${batch.initialQty} ta ${batch.title} taomi ${batch.currentPrice.toFixed(2)} dollar narxda (${batch.discountPercent} foiz chegirma bilan) talabalar uchun jonli joylashtirildi.`
@@ -237,7 +350,22 @@ function runLocalFallback(
   if (role === "student") {
     const budgetMatch = prompt.match(/\$?(\d+(?:\.\d+)?)/);
     const budget = budgetMatch ? Number(budgetMatch[1]) : 3.0;
-    const meals = store.searchMeals(budget);
+    const rawMeals = await executeTool(
+      "search_student_meals",
+      { max_budget_usd: budget },
+      role,
+      options
+    );
+    const meals = Array.isArray(rawMeals)
+      ? (rawMeals as Array<{
+          id: string;
+          title: string;
+          restaurantName: string;
+          currentPrice: number;
+          discountPercent: number;
+          walkMinutes: number;
+        }>)
+      : [];
     if (!meals.length) {
       return {
         replyText: isUz
@@ -249,14 +377,28 @@ function runLocalFallback(
     }
     const top = meals[0];
     if (lower.includes("book") || lower.includes("order") || lower.includes("reserve") || lower.includes("buy") || lower.includes("band") || lower.includes("zakaz") || lower.includes("yes")) {
-      const order = store.createOrder({
-        batchId: top.id,
-        quantity: 1,
-        fulfillmentMode: lower.includes("deliver") || lower.includes("kuryer") ? "student_delivery" : "self_pickup",
-        bringOwnContainer: lower.includes("container") || lower.includes("idish"),
-        studentAuthUserId: studentAuthUserId ?? null,
-        sourceChannel: "voice_ai",
-      });
+      const orderRes = await executeTool(
+        "create_student_order",
+        {
+          batch_id: top.id,
+          quantity: 1,
+          fulfillment_mode: lower.includes("deliver") || lower.includes("kuryer") ? "student_delivery" : "self_pickup",
+          bring_own_container: lower.includes("container") || lower.includes("idish"),
+        },
+        role,
+        options
+      );
+      const errMsg = (orderRes as { error?: string } | null)?.error;
+      if (errMsg) {
+        return { replyText: errMsg, toolUsed: "create_student_order", usedFallback: true };
+      }
+      const order = orderRes as {
+        orderCode: string;
+        batchTitle: string;
+        totalPaidUsd: number;
+        pickupQrCode: string;
+        deliveryPin: string;
+      };
       return {
         replyText: isUz
           ? `Buyurtma berildi! ${order.orderCode} raqamli buyurtmangiz Escrow hisobida band qilindi. Olish QR kodi ${order.pickupQrCode}, maxfiy PIN kodingiz ${order.deliveryPin}.`
@@ -270,6 +412,15 @@ function runLocalFallback(
         ? `Eng mos variant ${top.restaurantName} dan ${top.title}, narxi ${top.currentPrice.toFixed(2)} dollar, ${top.walkMinutes} daqiqalik masofada. Band qilish uchun ayting.`
         : `Best match under $${budget.toFixed(2)} is ${top.title} from ${top.restaurantName} at $${top.currentPrice.toFixed(2)} (${top.discountPercent}% off, ${top.walkMinutes} min walk). Say "book it" to hold it in Escrow.`,
       toolUsed: "search_student_meals",
+      usedFallback: true,
+    };
+  }
+
+  if (usePg) {
+    return {
+      replyText: isUz
+        ? "Kuryer va xavfsizlik amallari uchun buyurtma kodi bilan aniq buyruq yuboring."
+        : "Please specify an exact order code for authenticated courier or safety actions.",
       usedFallback: true,
     };
   }
@@ -631,16 +782,23 @@ export async function runVoiceTurn(params: {
   currency?: "UZS" | "USD";
   previousInteractionId?: string;
   studentAuthUserId?: string | null;
+  actor?: AuthActor;
+  allowMutations?: boolean;
 }): Promise<VoiceTurnResult> {
   const startedAt = Date.now();
   const lang: VoiceLang = params.lang === "uz" ? "uz" : "en";
   const currency: "UZS" | "USD" =
     params.currency === "USD" ? "USD" : params.currency === "UZS" ? "UZS" : lang === "uz" ? "UZS" : "USD";
+  const toolOptions = {
+    studentAuthUserId: params.studentAuthUserId,
+    actor: params.actor,
+    allowMutations: params.allowMutations,
+  };
   const apiKey = config.geminiApiKey;
   console.log(`[VoiceAI] start role=${params.role} lang=${lang} currency=${currency} model=${MODEL_NAME}`);
 
   if (!apiKey || apiKey === "your_gemini_api_key_here") {
-    const res = runLocalFallback(params.role, params.userPrompt, lang, params.studentAuthUserId);
+    const res = await runLocalFallback(params.role, params.userPrompt, lang, toolOptions);
     console.log(`[VoiceAI] done ms=${Date.now() - startedAt} usedFallback=true (no key) tool=${res.toolUsed ?? "none"}`);
     return res;
   }
@@ -662,7 +820,7 @@ export async function runVoiceTurn(params: {
     if (functionCall && "name" in functionCall && "id" in functionCall) {
       const fnName = String(functionCall.name);
       const fnArgs = (functionCall.arguments ?? {}) as Record<string, unknown>;
-      const toolResult = executeTool(fnName, fnArgs, params.role, params.studentAuthUserId);
+      const toolResult = await executeTool(fnName, fnArgs, params.role, toolOptions);
 
       const finalInteraction = await withTimeout(
         ai.interactions.create({
@@ -703,7 +861,7 @@ export async function runVoiceTurn(params: {
     };
   } catch (err) {
     console.error("[VoiceAI] Gemini error:", err instanceof Error ? err.message : String(err));
-    const res = runLocalFallback(params.role, params.userPrompt, lang, params.studentAuthUserId);
+    const res = await runLocalFallback(params.role, params.userPrompt, lang, toolOptions);
     console.log(`[VoiceAI] done ms=${Date.now() - startedAt} usedFallback=true tool=${res.toolUsed ?? "none"}`);
     return res;
   }

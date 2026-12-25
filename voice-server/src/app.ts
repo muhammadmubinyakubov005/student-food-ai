@@ -2,7 +2,7 @@ import http from "node:http";
 import express from "express";
 import cors from "cors";
 import { WebSocketServer, WebSocket } from "ws";
-import { config } from "./config.js";
+import { assertProductionSecurityConfig, config, getCorsOrigins } from "./config.js";
 import { store } from "./store.js";
 import { assertProductionDatabaseConfigured, isPgConfigured } from "./db/pool.js";
 import { pgRepo } from "./db/repository.js";
@@ -28,6 +28,7 @@ export interface CreateAppOptions {
 
 export function createApp(options?: CreateAppOptions) {
   assertProductionDatabaseConfigured();
+  assertProductionSecurityConfig();
 
   if (options?.tokenVerifier) {
     setTokenVerifierForTest(options.tokenVerifier);
@@ -44,7 +45,7 @@ export function createApp(options?: CreateAppOptions) {
           return;
         }
         const normalized = origin.trim().replace(/\/$/, "");
-        if (config.corsOrigins.includes(normalized)) {
+        if (getCorsOrigins().includes(normalized)) {
           callback(null, true);
           return;
         }
@@ -102,6 +103,15 @@ export function createApp(options?: CreateAppOptions) {
   app.use(createTwilioRouter(broadcastState));
 
   server.on("upgrade", (request, socket, head) => {
+    const rawOrigin = request.headers.origin;
+    if (rawOrigin) {
+      const normalizedOrigin = String(rawOrigin).trim().replace(/\/$/, "");
+      if (!getCorsOrigins().includes(normalizedOrigin)) {
+        socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+    }
     const url = new URL(request.url ?? "/", `http://localhost:${config.port}`);
     if (url.pathname === "/ws" || url.pathname === "/ws/dashboard") {
       wss.handleUpgrade(request, socket, head, (ws) => {
@@ -190,14 +200,24 @@ export function createApp(options?: CreateAppOptions) {
 
     ws.on("close", () => {
       if (transcript.length > 0) {
-        store.addVoiceLog({
+        const entry = {
           role,
-          direction: "inbound",
+          direction: "inbound" as const,
           callerLabel,
           summary: `Live Twilio call (${transcript.length} turns)`,
           transcript,
-        });
-        broadcastState();
+        };
+        if (isPgConfigured()) {
+          void pgRepo
+            .addVoiceLog(entry)
+            .then(() => broadcastState())
+            .catch(() => {
+              // ignore transient voice log persistence errors on socket close
+            });
+        } else {
+          store.addVoiceLog(entry);
+          broadcastState();
+        }
       }
     });
   });

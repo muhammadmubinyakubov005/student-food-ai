@@ -513,4 +513,110 @@ describe("P0 Security Hardening Suite", () => {
     assert.equal(soldOutOrder.status, 409);
     assert.equal(soldOutOrder.body.code, "BATCH_INACTIVE");
   });
+
+  it("11. Stage 1 hardening: admin-only Twilio outbound/SMS, fail-closed Twilio webhook, strict Voice AI RBAC, WS Origin guard, security headers & prod demo-reset block", async () => {
+    // 1. Security headers on /health
+    const health = await api("/health");
+    assert.equal(health.status, 200);
+    assert.equal(health.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(health.headers.get("x-frame-options"), "DENY");
+    assert.match(String(health.headers.get("content-security-policy") ?? ""), /default-src 'none'/i);
+    assert.ok(health.headers.get("permissions-policy"));
+
+    // 2. Twilio outbound & SMS: student denied (403), invalid phone rejected (400), admin valid E.164 allowed (200)
+    const studOut = await api("/twilio/outbound", {
+      method: "POST",
+      token: "tok-student-a",
+      body: JSON.stringify({ to: "+998901234567", role: "student" }),
+    });
+    assert.equal(studOut.status, 403);
+    const studSms = await api("/twilio/sms", {
+      method: "POST",
+      token: "tok-student-a",
+      body: JSON.stringify({ to: "+998901234567", body: "Hello" }),
+    });
+    assert.equal(studSms.status, 403);
+    const badPhone = await api("/twilio/sms", {
+      method: "POST",
+      token: "tok-admin",
+      body: JSON.stringify({ to: "12345", body: "Hello" }),
+    });
+    assert.equal(badPhone.status, 400);
+    const okAdminSms = await api("/twilio/sms", {
+      method: "POST",
+      token: "tok-admin",
+      body: JSON.stringify({ to: "+998901234567", body: "Demo PIN check" }),
+    });
+    assert.equal(okAdminSms.status, 200);
+
+    // 3. Strict Voice AI role checks
+    const studSafety = await api("/api/voice/simulate", {
+      method: "POST",
+      token: "tok-student-a",
+      body: JSON.stringify({ role: "safety_check", prompt: "Escalate" }),
+    });
+    assert.equal(studSafety.status, 403);
+    const studRest = await api("/api/voice/simulate", {
+      method: "POST",
+      token: "tok-student-a",
+      body: JSON.stringify({ role: "restaurant", prompt: "Publish 5 plov" }),
+    });
+    assert.equal(studRest.status, 403);
+    const restStud = await api("/api/voice/simulate", {
+      method: "POST",
+      token: "tok-restaurant",
+      body: JSON.stringify({ role: "student", prompt: "Find food" }),
+    });
+    assert.equal(restStud.status, 403);
+
+    // 4. WebSocket upgrade rejects untrusted Origin
+    const wsStatus = await new Promise<number>((resolve) => {
+      const ws = new WebSocket(`${wsBaseUrl}/ws/dashboard?token=tok-student-a`, {
+        headers: { Origin: "https://evil.example.com" },
+      });
+      ws.on("unexpected-response", (_req, res) => {
+        resolve(res.statusCode ?? 0);
+      });
+      ws.on("open", () => {
+        ws.close();
+        resolve(101);
+      });
+      ws.on("error", () => resolve(403));
+    });
+    assert.equal(wsStatus, 403);
+
+    // 5. Fail-closed Twilio webhook & disabled demo/reset in NODE_ENV=production
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevTwilioToken = process.env.TWILIO_AUTH_TOKEN;
+    try {
+      process.env.NODE_ENV = "production";
+      delete process.env.TWILIO_AUTH_TOKEN;
+      const missingAuth = await api("/twilio/voice?mode=relay&role=restaurant", {
+        method: "POST",
+        body: JSON.stringify({ From: "+998901234567" }),
+      });
+      assert.equal(missingAuth.status, 503);
+      assert.doesNotMatch(JSON.stringify(missingAuth.body), /token=/i);
+
+      process.env.TWILIO_AUTH_TOKEN = "dummy_prod_twilio_token";
+      const forgedSig = await api("/twilio/voice?mode=relay&role=restaurant", {
+        method: "POST",
+        headers: { "x-twilio-signature": "forged-sig" },
+        body: JSON.stringify({ From: "+998901234567" }),
+      });
+      assert.equal(forgedSig.status, 403);
+      assert.doesNotMatch(JSON.stringify(forgedSig.body), /token=/i);
+
+      const prodReset = await api("/api/demo/reset", {
+        method: "POST",
+        token: "tok-admin",
+      });
+      assert.equal(prodReset.status, 403);
+      assert.equal(prodReset.body.code, "DEMO_RESET_DISABLED");
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+      if (prevTwilioToken !== undefined) process.env.TWILIO_AUTH_TOKEN = prevTwilioToken;
+      else delete process.env.TWILIO_AUTH_TOKEN;
+    }
+  });
 });

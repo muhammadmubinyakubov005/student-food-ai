@@ -1,9 +1,8 @@
 import { Router } from "express";
-import { config } from "../config.js";
+import { config, getCorsOrigins, getPaymentSecrets, isProductionEnv, isTwilioSignatureEnforced } from "../config.js";
 import { HttpError, store } from "../store.js";
 import { isPgConfigured } from "../db/pool.js";
 import { pgRepo } from "../db/repository.js";
-import { isProductionEnv } from "../config.js";
 import {
   adminUpdateStudentIdSchema,
   courierBreachSchema,
@@ -59,6 +58,7 @@ export function createApiRouter(
     : createRateLimiter({ windowMs: 5 * 60_000, max: 15, keyPrefix: "pin" });
 
   router.get("/health", (_req, res) => {
+    const paySecrets = getPaymentSecrets();
     res.json({
       ok: true,
       service: "student-food-ai-voice-server",
@@ -76,14 +76,14 @@ export function createApiRouter(
       security: {
         rateLimitEnabled: true,
         strictRbac: true,
-        corsAllowlistCount: config.corsOrigins.length,
-        twilioSignatureEnforced: config.twilio.enforceSignature,
+        corsAllowlistCount: getCorsOrigins().length,
+        twilioSignatureEnforced: isTwilioSignatureEnforced(),
       },
       payments: {
         paymeWebhookReady: true,
-        paymeEnforceAuth: config.payments.paymeEnforceAuth,
+        paymeEnforceAuth: paySecrets.enforcePayme,
         clickWebhookReady: true,
-        clickEnforceSignature: config.payments.clickEnforceSignature,
+        clickEnforceSignature: paySecrets.enforceClick,
       },
     });
   });
@@ -639,6 +639,13 @@ export function createApiRouter(
   });
 
   router.post("/api/demo/reset", requireAdminAuth, async (req, res) => {
+    if (isProductionEnv() || isPgConfigured()) {
+      res.status(403).json({
+        error: "Demo reset is disabled when PostgreSQL or production mode is active.",
+        code: "DEMO_RESET_DISABLED",
+      });
+      return;
+    }
     const actor = await resolveActorFromRequest(req);
     store.resetDemo();
     broadcastState();
@@ -651,9 +658,31 @@ export function createApiRouter(
   router.post("/api/voice/simulate", requireAuth, async (req, res) => {
     const actor = await resolveActorFromRequest(req);
     const requestedRole = (req.body?.role as VoiceRole) ?? "student";
+    if (!["restaurant", "student", "courier", "safety_check"].includes(requestedRole)) {
+      res.status(400).json({ error: "Invalid voice role." });
+      return;
+    }
     if (requestedRole === "restaurant" && actor.role !== "restaurant" && actor.role !== "admin") {
       res.status(403).json({ error: "Forbidden: only restaurants or admins may use restaurant voice tools." });
       return;
+    }
+    if (requestedRole === "safety_check" && actor.role !== "admin") {
+      res.status(403).json({ error: "Forbidden: only admins may invoke safety_check voice tools." });
+      return;
+    }
+    if (requestedRole === "student" && actor.role === "restaurant") {
+      res.status(403).json({ error: "Forbidden: restaurant accounts cannot impersonate students in Voice AI." });
+      return;
+    }
+    if (requestedRole === "courier" && actor.role !== "courier" && actor.role !== "admin") {
+      const canActAsCourier =
+        actor.role === "student" && isPgConfigured()
+          ? Boolean(await pgRepo.getMyCourierProfile(actor))
+          : false;
+      if (!canActAsCourier) {
+        res.status(403).json({ error: "Forbidden: courier profile required for courier voice tools." });
+        return;
+      }
     }
     const lang: VoiceLang = req.body?.lang === "uz" ? "uz" : "en";
     const currency: "UZS" | "USD" =
@@ -678,6 +707,7 @@ export function createApiRouter(
       userPrompt: prompt,
       previousInteractionId: req.body?.previousInteractionId,
       studentAuthUserId: actor.authUserId ?? null,
+      actor,
     });
 
     const tts = includeAudio ? await synthesizeVoiceAudio(result.replyText, lang) : null;

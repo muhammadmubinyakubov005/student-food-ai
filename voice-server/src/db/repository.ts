@@ -839,6 +839,84 @@ export class PgMarketplaceRepository {
     }
   }
 
+  async checkGatewayOrder(orderCode: string, amountUsd?: number) {
+    const pool = getDbPool();
+    if (!pool) throw new HttpError(503, "DB_UNAVAILABLE", "Database unavailable");
+    const clean = orderCode.trim();
+    if (!clean) {
+      throw new HttpError(400, "INVALID_ORDER_CODE", "Order code is required.");
+    }
+    const { rows } = await pool.query(
+      `SELECT id, order_code, total_paid_usd, status
+       FROM public.orders
+       WHERE order_code = $1
+       LIMIT 1`,
+      [clean]
+    );
+    if (rows.length === 0) {
+      throw new HttpError(404, "ORDER_NOT_FOUND", `Buyurtma topilmadi: ${clean}`);
+    }
+    const ord = rows[0];
+    if (["cancelled", "expired", "refunded"].includes(String(ord.status))) {
+      throw new HttpError(409, "ORDER_NOT_PAYABLE", `Buyurtma to'lov uchun yaroqsiz holatda: ${String(ord.status)}`);
+    }
+    const totalPaidUsd = Number(ord.total_paid_usd);
+    if (amountUsd !== undefined && Math.abs(totalPaidUsd - amountUsd) > 0.02) {
+      throw new HttpError(
+        400,
+        "AMOUNT_MISMATCH",
+        `To'lov summasi mos kelmadi (kutilgan $${totalPaidUsd.toFixed(2)}, kelgan $${amountUsd.toFixed(2)}).`
+      );
+    }
+    return {
+      orderId: ord.id as string,
+      orderCode: ord.order_code as string,
+      totalPaidUsd,
+      status: ord.status as string,
+    };
+  }
+
+  async searchActiveBatches(maxBudgetUsd: number, query?: string) {
+    const pool = getDbPool();
+    if (!pool) throw new HttpError(503, "DB_UNAVAILABLE", "Database unavailable");
+    const budget = Number.isFinite(maxBudgetUsd) && maxBudgetUsd > 0 ? maxBudgetUsd : 10;
+    const kw = (query ?? "").trim().toLowerCase();
+    const { rows } = await pool.query(
+      `SELECT b.*, r.name AS restaurant_name, r.distance_km, r.freshness_score, r.verified_fresh
+       FROM public.food_batches b
+       JOIN public.restaurants r ON r.id = b.restaurant_id
+       WHERE b.status = 'active'
+         AND b.remaining_qty > 0
+         AND b.expires_at > NOW()
+         AND b.pickup_window_end > NOW()
+       ORDER BY b.created_at DESC
+       LIMIT 50`
+    );
+    return rows
+      .map((r) => this.formatBatchRow(r))
+      .filter((m) => {
+        if (m.currentPrice > budget) return false;
+        if (!kw) return true;
+        return (
+          m.title.toLowerCase().includes(kw) ||
+          m.restaurantName.toLowerCase().includes(kw) ||
+          m.storageType.toLowerCase().includes(kw)
+        );
+      });
+  }
+
+  async findOrderIdByCodeOrId(orderIdOrCode: string): Promise<string | null> {
+    const pool = getDbPool();
+    if (!pool) return null;
+    const clean = orderIdOrCode.trim();
+    if (!clean) return null;
+    const { rows } = await pool.query<{ id: string }>(
+      `SELECT id FROM public.orders WHERE id::text = $1 OR UPPER(order_code) = UPPER($1) LIMIT 1`,
+      [clean]
+    );
+    return rows.length > 0 ? rows[0].id : null;
+  }
+
   async processGatewayWebhook(
     provider: "payme" | "click",
     payload: { orderCode: string; action: "confirm" | "cancel"; txId: string; amountUsd?: number }
@@ -2194,14 +2272,15 @@ export class PgMarketplaceRepository {
          ${orderItemLateral}
          WHERE s.user_id = $1
             OR c.user_id = $1
-            OR ($2::boolean AND o.fulfillment_mode = 'student_delivery'
-                AND o.status IN ('batched_for_courier', 'courier_assigned', 'picked_up'))
+            OR ($2::boolean AND o.courier_id IS NULL AND o.fulfillment_mode = 'student_delivery'
+                AND o.status IN ('batched_for_courier', 'reserved', 'confirmed'))
          ORDER BY o.created_at DESC
          LIMIT 200`,
         [actor.userId, hasCourierProfile]
       );
       orders = r.rows.map((row) => {
         const isOwner = row.student_user_id === actor.userId;
+        const isAssignedCourier = row.courier_user_id === actor.userId;
         if (isOwner) {
           const canShowPin = ["reserved", "confirmed", "batched_for_courier", "courier_assigned", "picked_up"].includes(
             String(row.status)
@@ -2211,11 +2290,22 @@ export class PgMarketplaceRepository {
           );
           return this.formatOrderRow(row, canShowPin && !locked ? String(row.delivery_pin) : "");
         }
-        return this.formatOrderRow({ ...row, pickup_qr_code: "" }, "");
+        if (isAssignedCourier) {
+          return this.formatOrderRow({ ...row, pickup_qr_code: "" }, "");
+        }
+        return this.formatOrderRow(
+          {
+            ...row,
+            pickup_qr_code: "",
+            student_name: "Verified Student",
+            dorm_room: "",
+          },
+          ""
+        );
       });
     }
 
-    const [payments, studentApplications, auditLogs] = isAdmin
+    const [payments, studentApplications, auditLogs, disputesRes, voiceLogsRes] = isAdmin
       ? await Promise.all([
           pool.query(`SELECT p.*, o.order_code FROM public.payments p JOIN public.orders o ON o.id = p.order_id ORDER BY p.created_at DESC LIMIT 200`),
           pool.query(
@@ -2227,8 +2317,21 @@ export class PgMarketplaceRepository {
              LIMIT 200`
           ),
           this.getAuditLogs(40),
+          pool.query(
+            `SELECT c.*, o.order_code
+             FROM public.complaints c
+             JOIN public.orders o ON o.id = c.order_id
+             ORDER BY c.created_at DESC
+             LIMIT 100`
+          ),
+          pool.query(
+            `SELECT id, role, direction, from_number, outcome, transcript, tool_calls, created_at
+             FROM public.voice_logs
+             ORDER BY created_at DESC
+             LIMIT 50`
+          ),
         ])
-      : [null, null, []];
+      : [null, null, [], null, null];
 
     return {
       restaurants,
@@ -2258,16 +2361,46 @@ export class PgMarketplaceRepository {
             restaurantShareUsd: 0,
             platformCommissionUsd: 0,
             courierShareUsd: 0,
-            refundedAmountUsd: 0,
-            payoutBatchId: null,
+            refundedAmountUsd: Number(p.refunded_amount_usd ?? 0),
+            payoutBatchId: (p.payout_batch_id as string | null) ?? null,
             status: p.status as "held" | "released" | "refunded",
             createdAt: (p.created_at as Date).toISOString(),
-            updatedAt: (p.created_at as Date).toISOString(),
+            updatedAt: ((p.updated_at as Date | null) ?? (p.created_at as Date)).toISOString(),
           }))
         : [],
       weeklyPayouts: null,
-      disputes: [],
-      voiceLogs: [],
+      disputes: disputesRes
+        ? disputesRes.rows.map((d) => ({
+            id: d.id as string,
+            orderCode: d.order_code as string,
+            targetRole: d.target_role as "student" | "restaurant" | "courier",
+            category: d.category as string,
+            description: d.description as string,
+            trustWeightUsed: Number(d.trust_weight_used ?? 1),
+            collusionFlag: Boolean(d.collusion_flag),
+            crossBuyerFreshYes: Number(d.cross_buyer_yes ?? 0),
+            crossBuyerFreshNo: Number(d.cross_buyer_no ?? 0),
+            status: d.status as "open" | "investigating" | "upheld" | "dismissed",
+            appealState: d.appeal_state as "none" | "submitted" | "under_review" | "approved" | "rejected",
+          }))
+        : [],
+      voiceLogs: voiceLogsRes
+        ? voiceLogsRes.rows.map((v) => {
+            const tools = Array.isArray(v.tool_calls) ? (v.tool_calls as Array<{ name?: string }>) : [];
+            return {
+              id: v.id as string,
+              role: v.role as "restaurant" | "student" | "courier" | "safety_check",
+              direction: v.direction as "inbound" | "outbound" | "browser_sandbox",
+              callerLabel: (v.from_number as string | null) ?? "",
+              summary: (v.outcome as string | null) ?? "",
+              toolCallName: tools[0]?.name,
+              transcript: Array.isArray(v.transcript)
+                ? (v.transcript as Array<{ speaker: "caller" | "ai" | "tool"; text: string }>)
+                : [],
+              createdAt: (v.created_at as Date).toISOString(),
+            };
+          })
+        : [],
       auditLogs,
       impact: {
         totalMealsRescued: 0,

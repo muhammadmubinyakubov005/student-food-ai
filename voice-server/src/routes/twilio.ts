@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
 import { Router } from "express";
 import twilio from "twilio";
-import { config } from "../config.js";
+import { config, isProductionEnv } from "../config.js";
+import { isPgConfigured } from "../db/pool.js";
+import { pgRepo } from "../db/repository.js";
 import { store } from "../store.js";
 import {
   runVoiceTurn,
@@ -11,10 +13,30 @@ import {
   VoiceRole,
 } from "../geminiTools.js";
 import {
-  requireAuth,
+  requireAdminAuth,
   signVoiceWsToken,
   twilioSignatureMiddleware,
 } from "../middleware/security.js";
+
+const E164_PHONE_REGEX = /^\+[1-9]\d{7,15}$/;
+const MAX_SMS_BODY_LEN = 320;
+
+async function saveVoiceLog(entry: {
+  role: VoiceRole;
+  direction: "inbound" | "outbound" | "browser_sandbox";
+  callerLabel: string;
+  summary: string;
+  toolCallName?: string;
+  transcript: Array<{ speaker: "caller" | "ai" | "tool"; text: string }>;
+}) {
+  if (isPgConfigured()) {
+    return pgRepo.addVoiceLog(entry);
+  }
+  if (isProductionEnv()) {
+    return null;
+  }
+  return store.addVoiceLog(entry);
+}
 
 const AUDIO_CACHE_MAX = 80;
 const AUDIO_DEFAULT_TTL_MS = 15 * 60_000;
@@ -526,7 +548,7 @@ export function createTwilioRouter(broadcastState: () => void): Router {
               AUDIO_STATIC_TTL_MS,
               9500
             );
-            store.addVoiceLog({
+            await saveVoiceLog({
               role,
               direction: "inbound",
               callerLabel: `${callerFrom} (Record/${replyLang.toUpperCase()})`,
@@ -545,9 +567,10 @@ export function createTwilioRouter(broadcastState: () => void): Router {
             lang: replyLang,
             userPrompt: speech,
             previousInteractionId,
+            allowMutations: !isPgConfigured(),
           });
 
-          store.addVoiceLog({
+          await saveVoiceLog({
             role,
             direction: "inbound",
             callerLabel: `${callerFrom} (Record/${replyLang.toUpperCase()})`,
@@ -801,7 +824,7 @@ export function createTwilioRouter(broadcastState: () => void): Router {
         `goodbye-${lang}`,
         AUDIO_STATIC_TTL_MS
       );
-      store.addVoiceLog({
+      await saveVoiceLog({
         role,
         direction: "inbound",
         callerLabel: `${callerFrom} (Gather/${lang.toUpperCase()})`,
@@ -825,9 +848,10 @@ export function createTwilioRouter(broadcastState: () => void): Router {
       lang,
       userPrompt: speech,
       previousInteractionId,
+      allowMutations: !isPgConfigured(),
     });
 
-    store.addVoiceLog({
+    await saveVoiceLog({
       role,
       direction: "inbound",
       callerLabel: `${callerFrom} (Gather/${lang.toUpperCase()})`,
@@ -862,15 +886,15 @@ export function createTwilioRouter(broadcastState: () => void): Router {
   });
 
   /**
-   * Outbound Voice Call Trigger (Courier Dispatch, 15-min Late Check, 30s Missing-PIN Check)
+   * Outbound Voice Call Trigger (Admin-only to prevent PSTN pumping fraud)
    */
-  router.post("/twilio/outbound", requireAuth, async (req, res) => {
+  router.post("/twilio/outbound", requireAdminAuth, async (req, res) => {
     const to = String(req.body.to ?? "").trim();
     const role = parseRole(req.body.role);
     const lang = parseLang(req.body.lang, to);
     const mode = String(req.body.mode ?? "record");
-    if (!to) {
-      res.status(400).json({ error: "Destination phone number 'to' is required" });
+    if (!to || !E164_PHONE_REGEX.test(to)) {
+      res.status(400).json({ error: "Destination phone number 'to' must be valid E.164 format (e.g. +998901234567)" });
       return;
     }
 
@@ -884,7 +908,7 @@ export function createTwilioRouter(broadcastState: () => void): Router {
     );
 
     if (!config.twilio.isConfigured) {
-      const simulated = store.addVoiceLog({
+      const simulated = await saveVoiceLog({
         role,
         direction: "outbound",
         callerLabel: to,
@@ -910,7 +934,7 @@ export function createTwilioRouter(broadcastState: () => void): Router {
       console.log(
         `[Twilio] outbound initiated to=${to} role=${role} lang=${lang} mode=${mode} sid=${call.sid}`
       );
-      store.addVoiceLog({
+      await saveVoiceLog({
         role,
         direction: "outbound",
         callerLabel: to,
@@ -932,19 +956,23 @@ export function createTwilioRouter(broadcastState: () => void): Router {
   });
 
   /**
-   * SMS Delivery PIN & Pickup QR Sender
+   * SMS Delivery PIN & Pickup QR Sender (Admin-only to prevent SMS pumping fraud)
    */
-  router.post("/twilio/sms", requireAuth, async (req, res) => {
+  router.post("/twilio/sms", requireAdminAuth, async (req, res) => {
     const to = String(req.body.to ?? "").trim();
     const body = String(req.body.body ?? "").trim();
-    if (!to || !body) {
-      res.status(400).json({ error: "Both 'to' and 'body' are required" });
+    if (!to || !E164_PHONE_REGEX.test(to)) {
+      res.status(400).json({ error: "Destination phone number 'to' must be valid E.164 format (e.g. +998901234567)" });
+      return;
+    }
+    if (!body || body.length > MAX_SMS_BODY_LEN) {
+      res.status(400).json({ error: `'body' is required and must be at most ${MAX_SMS_BODY_LEN} characters` });
       return;
     }
     try {
       const out = await sendDemoSms(to, body);
       console.log(`[Twilio] sms ${out.simulated ? "simulated" : "sent"} to=${to} sid=${out.messageSid ?? "none"}`);
-      store.addVoiceLog({
+      await saveVoiceLog({
         role: "student",
         direction: "outbound",
         callerLabel: to,

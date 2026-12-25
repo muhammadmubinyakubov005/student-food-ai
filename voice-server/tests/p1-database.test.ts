@@ -218,6 +218,9 @@ describe("P1 Production PostgreSQL Architecture (15 Tests)", { skip: !DB_URL }, 
       GRANT SELECT, INSERT, UPDATE ON public.users, public.students, public.restaurants,
         public.couriers, public.food_batches, public.foods, public.orders, public.order_items
         TO authenticated;
+      GRANT SELECT, INSERT ON public.complaints TO authenticated;
+      REVOKE UPDATE, DELETE ON public.complaints FROM authenticated;
+      REVOKE ALL ON public.complaints FROM anon;
       GRANT SELECT ON public.audit_logs TO authenticated;
       REVOKE SELECT ON public.orders FROM authenticated;
       GRANT SELECT (
@@ -959,6 +962,163 @@ describe("P1 Production PostgreSQL Architecture (15 Tests)", { skip: !DB_URL }, 
       else delete process.env.PAYME_TEST_KEY;
       if (prevClick !== undefined) process.env.CLICK_TEST_SECRET = prevClick;
       else delete process.env.CLICK_TEST_SECRET;
+    }
+  });
+
+  it("20. Stage 1 security audit: Realtime PIN removal, complaints RLS, cross-courier isolation, Voice AI PG logs, gateway pre-checks & prod WS secret guard", async () => {
+    // 1. public.orders MUST NOT be in supabase_realtime publication
+    const pubCheck = await pool.query<{ cnt: number }>(
+      `SELECT COUNT(*)::int AS cnt
+       FROM pg_publication_tables
+       WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'orders'`
+    );
+    assert.equal(pubCheck.rows[0].cnt, 0, "public.orders must be removed from supabase_realtime");
+
+    // 2. complaints RLS: authenticated cannot UPDATE/DELETE or fabricate resolved complaints
+    const c = await pool.connect();
+    try {
+      await c.query("BEGIN");
+      await c.query("SET LOCAL ROLE authenticated");
+      await c.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [IDS.authStudA]);
+      await assert.rejects(
+        () =>
+          c.query(
+            `INSERT INTO public.complaints (order_id, reporter_user_id, target_role, category, description, status)
+             VALUES ($1, $2, 'restaurant', 'fake', 'Forged resolved complaint', 'upheld')`,
+            [orderAId, IDS.userStudA]
+          ),
+        /row-level security/i
+      );
+    } finally {
+      await c.query("ROLLBACK").catch(() => {});
+      c.release();
+    }
+    const c2 = await pool.connect();
+    try {
+      await c2.query("BEGIN");
+      await c2.query("SET LOCAL ROLE authenticated");
+      await c2.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [IDS.authStudA]);
+      await assert.rejects(
+        () => c2.query(`UPDATE public.complaints SET status = 'dismissed'`),
+        /permission denied/i
+      );
+    } finally {
+      await c2.query("ROLLBACK").catch(() => {});
+      c2.release();
+    }
+
+    // 3. Cross-courier isolation: losing courier MUST NOT see assigned/picked_up orderAId
+    const [stateCourA, stateCourB] = await Promise.all([
+      req(srv.url, "/api/state", { token: "tok-cour-a" }),
+      req(srv.url, "/api/state", { token: "tok-cour-b" }),
+    ]);
+    const aHas = (stateCourA.body.orders as Array<{ id: string }>).some((o) => o.id === orderAId);
+    const bHas = (stateCourB.body.orders as Array<{ id: string }>).some((o) => o.id === orderAId);
+    assert.equal(Number(aHas) + Number(bHas), 1, "Only the assigned courier may see picked_up order");
+
+    // 4. Voice AI in PG mode writes voice_logs to PostgreSQL and enforces RBAC
+    const voiceDeny = await req(srv.url, "/api/voice/simulate", {
+      method: "POST",
+      token: "tok-stud-a",
+      body: JSON.stringify({ role: "safety_check", prompt: "escalate" }),
+    });
+    assert.equal(voiceDeny.status, 403);
+    const voiceOk = await req(srv.url, "/api/voice/simulate", {
+      method: "POST",
+      token: "tok-stud-a",
+      body: JSON.stringify({
+        role: "student",
+        lang: "en",
+        includeAudio: false,
+        prompt: "What meals are under $5?",
+      }),
+    });
+    assert.equal(voiceOk.status, 200);
+    const vlCheck = await pool.query<{ cnt: number }>(`SELECT COUNT(*)::int AS cnt FROM public.voice_logs`);
+    assert.ok(vlCheck.rows[0].cnt >= 1, "Voice AI turn must persist to public.voice_logs");
+
+    // 5. Payme CheckPerformTransaction & Click Prepare reject unknown order & wrong amount
+    const prevPayme = process.env.PAYME_TEST_KEY;
+    const prevClick = process.env.CLICK_TEST_SECRET;
+    process.env.PAYME_TEST_KEY = "sandbox_payme_key_ci";
+    process.env.CLICK_TEST_SECRET = "sandbox_click_secret_ci";
+    try {
+      const basicAuth = `Basic ${Buffer.from("Paycom:sandbox_payme_key_ci").toString("base64")}`;
+      const paymeMissing = await req(srv.url, "/api/payments/payme/webhook", {
+        method: "POST",
+        headers: { Authorization: basicAuth },
+        body: JSON.stringify({
+          id: 10,
+          method: "CheckPerformTransaction",
+          params: { amount: 2.0, account: { order_code: "SF-NO-SUCH-ORDER" } },
+        }),
+      });
+      assert.equal(paymeMissing.status, 404);
+
+      const signTime = "2026-12-25 12:00:00";
+      const missingMd5 = crypto
+        .createHash("md5")
+        .update(`CLK-CHK-1123sandbox_click_secret_ciSF-NO-SUCH-ORDER20${signTime}`)
+        .digest("hex");
+      const clickMissing = await req(srv.url, "/api/payments/click/webhook", {
+        method: "POST",
+        body: JSON.stringify({
+          click_trans_id: "CLK-CHK-1",
+          service_id: "123",
+          merchant_trans_id: "SF-NO-SUCH-ORDER",
+          amount: 2.0,
+          action: 0,
+          sign_time: signTime,
+          sign_string: missingMd5,
+        }),
+      });
+      assert.equal(clickMissing.status, 404);
+
+      const ordRow = await pool.query<{ order_code: string; total_paid_usd: string }>(
+        `SELECT order_code, total_paid_usd FROM public.orders WHERE id = $1`,
+        [orderAId]
+      );
+      const wrongAmt = Number(ordRow.rows[0].total_paid_usd) + 5;
+      const paymeBadAmt = await req(srv.url, "/api/payments/payme/webhook", {
+        method: "POST",
+        headers: { Authorization: basicAuth },
+        body: JSON.stringify({
+          id: 11,
+          method: "CheckPerformTransaction",
+          params: { amount: wrongAmt, account: { order_code: ordRow.rows[0].order_code } },
+        }),
+      });
+      assert.equal(paymeBadAmt.status, 400);
+    } finally {
+      if (prevPayme !== undefined) process.env.PAYME_TEST_KEY = prevPayme;
+      else delete process.env.PAYME_TEST_KEY;
+      if (prevClick !== undefined) process.env.CLICK_TEST_SECRET = prevClick;
+      else delete process.env.CLICK_TEST_SECRET;
+    }
+
+    // 6. Demo reset disabled in PG mode
+    const pgReset = await req(srv.url, "/api/demo/reset", {
+      method: "POST",
+      token: "tok-admin",
+    });
+    assert.equal(pgReset.status, 403);
+    assert.equal(pgReset.body.code, "DEMO_RESET_DISABLED");
+
+    // 7. Missing WS_SIGNING_SECRET/TWILIO_AUTH_TOKEN in production refuses startup
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevWsSecret = process.env.WS_SIGNING_SECRET;
+    const prevTwilio = process.env.TWILIO_AUTH_TOKEN;
+    try {
+      process.env.NODE_ENV = "production";
+      delete process.env.WS_SIGNING_SECRET;
+      delete process.env.TWILIO_AUTH_TOKEN;
+      assert.throws(() => createApp({ disableRateLimit: true }), /FATAL: WS_SIGNING_SECRET/i);
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+      if (prevWsSecret !== undefined) process.env.WS_SIGNING_SECRET = prevWsSecret;
+      else delete process.env.WS_SIGNING_SECRET;
+      if (prevTwilio !== undefined) process.env.TWILIO_AUTH_TOKEN = prevTwilio;
+      else delete process.env.TWILIO_AUTH_TOKEN;
     }
   });
 });

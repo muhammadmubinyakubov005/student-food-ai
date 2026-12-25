@@ -37,6 +37,8 @@ CREATE POLICY "students_self_insert"
 
 -- Intentionally preserves:
 -- - delivery_pin column-level revocation from Migration 005
+-- - public.orders removal from supabase_realtime publication (prevents PIN WAL broadcast leak)
+-- - public.complaints minimal privileges (anon revoked, authenticated UPDATE/DELETE revoked)
 -- - audit_logs write revocation and immutability trigger
 -- - idempotency_keys table and deny-by-default privileges
 -- - all added columns & unique indexes (zero data loss)

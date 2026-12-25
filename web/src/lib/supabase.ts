@@ -77,7 +77,12 @@ export async function fetchLiveCatalog(): Promise<LiveCatalogResult> {
   if (!client) return { connected: false };
 
   const [restRes, batchRes] = await Promise.all([
-    client.from("restaurants").select("*").order("freshness_score", { ascending: false }),
+    client
+      .from("restaurants")
+      .select(
+        "id, name, category, campus_zone, distance_km, freshness_score, red_strikes, verified_fresh, commission_rate, total_recovered_usd"
+      )
+      .order("freshness_score", { ascending: false }),
     client
       .from("food_batches")
       .select("*")
