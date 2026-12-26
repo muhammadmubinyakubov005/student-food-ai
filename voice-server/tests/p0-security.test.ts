@@ -636,6 +636,7 @@ describe("P0 Security Hardening Suite", () => {
     // 5. Fail-closed Twilio webhook & disabled demo/reset in NODE_ENV=production
     const prevNodeEnv = process.env.NODE_ENV;
     const prevTwilioToken = process.env.TWILIO_AUTH_TOKEN;
+    const prevAdminApiKey = process.env.ADMIN_API_KEY;
     try {
       process.env.NODE_ENV = "production";
       delete process.env.TWILIO_AUTH_TOKEN;
@@ -655,16 +656,28 @@ describe("P0 Security Hardening Suite", () => {
       assert.equal(forgedSig.status, 403);
       assert.doesNotMatch(JSON.stringify(forgedSig.body), /token=/i);
 
-      const prodReset = await api("/api/demo/reset", {
+      // F-20-2 production guard: mock Bearer token is rejected (401) in NODE_ENV=production
+      const mockInProd = await api("/api/demo/reset", {
         method: "POST",
         token: "tok-admin",
+      });
+      assert.equal(mockInProd.status, 401);
+
+      // Real production admin auth (x-admin-api-key) reaches handler and gets 403 DEMO_RESET_DISABLED
+      process.env.ADMIN_API_KEY = "dummy_prod_admin_api_key";
+      const prodReset = await api("/api/demo/reset", {
+        method: "POST",
+        headers: { "x-admin-api-key": "dummy_prod_admin_api_key" },
       });
       assert.equal(prodReset.status, 403);
       assert.equal(prodReset.body.code, "DEMO_RESET_DISABLED");
     } finally {
-      process.env.NODE_ENV = prevNodeEnv;
+      if (prevNodeEnv !== undefined) process.env.NODE_ENV = prevNodeEnv;
+      else delete process.env.NODE_ENV;
       if (prevTwilioToken !== undefined) process.env.TWILIO_AUTH_TOKEN = prevTwilioToken;
       else delete process.env.TWILIO_AUTH_TOKEN;
+      if (prevAdminApiKey !== undefined) process.env.ADMIN_API_KEY = prevAdminApiKey;
+      else delete process.env.ADMIN_API_KEY;
     }
   });
 });

@@ -57,7 +57,7 @@ function timingSafeEqualStr(a: string, b: string): boolean {
 }
 
 export function isAdminApiKeyValid(providedKey: string): boolean {
-  const expected = (process.env.ADMIN_API_KEY ?? config.security.adminApiKey).trim();
+  const expected = (process.env.ADMIN_API_KEY?.trim() || config.security.adminApiKey).trim();
   const candidate = providedKey.trim();
   if (!expected || !candidate) return false;
   return timingSafeEqualStr(candidate, expected);
@@ -78,12 +78,13 @@ export async function verifySupabaseJwt(
   const cleanToken = token.trim();
   if (!cleanToken) return null;
 
-  const supabaseUrl = (process.env.SUPABASE_URL ?? config.supabase.url).trim();
+  const supabaseUrl = (process.env.SUPABASE_URL?.trim() || config.supabase.url).trim();
   const apikey = (
-    process.env.SUPABASE_SERVICE_ROLE_KEY ??
-    config.supabase.serviceRoleKey ??
-    process.env.SUPABASE_PUBLISHABLE_KEY ??
-    config.supabase.publishableKey ??
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+    config.supabase.serviceRoleKey ||
+    process.env.SUPABASE_PUBLISHABLE_KEY?.trim() ||
+    process.env.SUPABASE_ANON_KEY?.trim() ||
+    config.supabase.publishableKey ||
     ""
   ).trim();
   if (!supabaseUrl || !apikey) return null;
