@@ -495,10 +495,18 @@ describe("007 Phase 2 — Student-Courier Backend API (PG 17.12)", { skip: !DB_U
     assert.equal(custIds.includes(orderC1Id), false);
     assert.deepEqual((stA.body.orders as Array<{ id: string }>).map((o) => o.id), custIds);
     const anonState = await req(srv.url, "/api/state");
-    for (const c of anonState.body.couriers as Array<{ name: string; totalEarningsUsd: number; unpaidDebtUsd: number }>) {
+    for (const c of anonState.body.couriers as Array<Record<string, unknown>>) {
       assert.equal(c.name, "Campus Runner");
       assert.equal(c.totalEarningsUsd, 0);
       assert.equal(c.unpaidDebtUsd, 0);
+      assert.equal(c.trustTier, 0);
+      assert.equal(c.maxBatchSize, 0);
+      assert.equal(c.ratingAvg, 0);
+      assert.match(String(c.id), /^runner-[0-9a-f]{12}$/);
+      assert.notEqual(c.id, courAId);
+      assert.notEqual(c.id, courBId);
+      assert.equal("date_of_birth" in c, false);
+      assert.equal("dateOfBirth" in c, false);
     }
 
     // Parallel accept race on orderC1Id (owned by Student C): A and B race -> strictly [200, 409]

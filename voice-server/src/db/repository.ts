@@ -12,6 +12,23 @@ import type { AuthActor, AuthRole } from "../middleware/security.js";
 
 const VALID_ROLES = new Set<AuthRole>(["student", "courier", "restaurant", "admin"]);
 
+const COURIER_SAFE_COLS_PRE007 = `
+  c.id, c.user_id, c.student_id, c.is_online, c.transport_mode, c.current_zone,
+  c.trust_tier, c.max_batch_size, c.completed_deliveries, c.rating_avg,
+  c.courier_agreement_accepted_at, c.rolling_reserve_usd, c.total_earnings_usd
+`.trim();
+
+const COURIER_SAFE_COLS_007 = `
+  ${COURIER_SAFE_COLS_PRE007},
+  c.courier_status, c.legal_eligibility_declared, c.terms_version, c.applied_at,
+  c.age_verified_at, c.reviewed_at, c.review_note,
+  c.courier_suspended_until, c.courier_suspension_reason, c.courier_unpaid_debt
+`.trim();
+
+function opaquePublicCourierId(courierId: string): string {
+  return `runner-${crypto.createHash("sha256").update(courierId).digest("hex").slice(0, 12)}`;
+}
+
 function timingSafeEqualStr(a: string, b: string): boolean {
   const hA = crypto.createHash("sha256").update(a.trim(), "utf8").digest();
   const hB = crypto.createHash("sha256").update(b.trim(), "utf8").digest();
@@ -1526,6 +1543,7 @@ export class PgMarketplaceRepository {
     const pool = getDbPool();
     if (!pool) throw new HttpError(503, "DB_UNAVAILABLE", "Database unavailable");
     const has007 = await hasCourierEcosystemSchema(pool);
+    const courierCols = has007 ? COURIER_SAFE_COLS_007 : COURIER_SAFE_COLS_PRE007;
     const [stRes, courRes] = await Promise.all([
       pool.query<{ verification_state: string }>(
         `SELECT s.verification_state::text
@@ -1536,7 +1554,7 @@ export class PgMarketplaceRepository {
         [actor.authUserId]
       ),
       pool.query(
-        `SELECT c.*, u.full_name, u.suspended_until, u.unpaid_debt
+        `SELECT ${courierCols}, u.full_name, u.suspended_until, u.unpaid_debt
          FROM public.couriers c
          JOIN public.users u ON u.id = c.user_id
          WHERE u.auth_user_id = $1
@@ -2129,8 +2147,10 @@ export class PgMarketplaceRepository {
     try {
       return await withTransaction(async (client) => {
         const userId = await this.ensureUserId(client, actor);
+        const has007 = await hasCourierEcosystemSchema(client);
+        const cols = has007 ? COURIER_SAFE_COLS_007 : COURIER_SAFE_COLS_PRE007;
         const { rows } = await client.query(
-          `SELECT c.*, u.suspended_until, u.unpaid_debt
+          `SELECT ${cols}, u.suspended_until, u.unpaid_debt
            FROM public.couriers c
            JOIN public.users u ON u.id = c.user_id
            WHERE c.user_id = $1
@@ -2402,8 +2422,9 @@ export class PgMarketplaceRepository {
           );
         }
 
+        const courierCols = has007 ? COURIER_SAFE_COLS_007 : COURIER_SAFE_COLS_PRE007;
         const courRes = await client.query(
-          `SELECT c.*, u.suspended_until, u.unpaid_debt
+          `SELECT ${courierCols}, u.suspended_until, u.unpaid_debt
            FROM public.couriers c
            JOIN public.users u ON u.id = c.user_id
            WHERE c.user_id = $1
@@ -3274,18 +3295,14 @@ export class PgMarketplaceRepository {
           ),
       isAdmin
         ? pool.query(
-            `SELECT c.*, u.full_name, u.suspended_until, u.unpaid_debt
+            `SELECT ${has007 ? COURIER_SAFE_COLS_007 : COURIER_SAFE_COLS_PRE007},
+                    u.full_name, u.suspended_until, u.unpaid_debt
              FROM public.couriers c
              JOIN public.users u ON u.id = c.user_id`
           )
         : has007
         ? pool.query(
-            `SELECT c.id, c.user_id, c.is_online, c.transport_mode, c.current_zone,
-                    c.trust_tier, c.max_batch_size, c.completed_deliveries, c.rating_avg,
-                    c.courier_agreement_accepted_at, c.rolling_reserve_usd, c.total_earnings_usd,
-                    c.courier_status, c.legal_eligibility_declared, c.terms_version, c.applied_at,
-                    c.age_verified_at, c.reviewed_at, c.review_note,
-                    c.courier_suspended_until, c.courier_suspension_reason, c.courier_unpaid_debt,
+            `SELECT ${COURIER_SAFE_COLS_007},
                     u.full_name, u.suspended_until, u.unpaid_debt
              FROM public.couriers c
              JOIN public.users u ON u.id = c.user_id
@@ -3294,7 +3311,8 @@ export class PgMarketplaceRepository {
             [actor.userId ?? null]
           )
         : pool.query(
-            `SELECT c.*, u.full_name, u.suspended_until, u.unpaid_debt
+            `SELECT ${COURIER_SAFE_COLS_PRE007},
+                    u.full_name, u.suspended_until, u.unpaid_debt
              FROM public.couriers c
              JOIN public.users u ON u.id = c.user_id
              WHERE c.is_online = TRUE
@@ -3341,7 +3359,7 @@ export class PgMarketplaceRepository {
         const susp = has007 ? c.courier_suspended_until : c.suspended_until;
         const debt = has007 ? c.courier_unpaid_debt : c.unpaid_debt;
         return {
-          id: c.id as string,
+          id: showPrivate ? (c.id as string) : opaquePublicCourierId(String(c.id)),
           name: showPrivate ? (c.full_name as string) : "Campus Runner",
           university: "",
           studentIdCode: "",
@@ -3350,10 +3368,10 @@ export class PgMarketplaceRepository {
           courierStatus: cStatus,
           isOnline: Boolean(c.is_online),
           transportMode: c.transport_mode as "walk" | "bike",
-          trustTier: Number(c.trust_tier ?? 1),
-          maxBatchSize: Number(c.max_batch_size ?? 1),
+          trustTier: showPrivate ? Number(c.trust_tier ?? 1) : 0,
+          maxBatchSize: showPrivate ? Number(c.max_batch_size ?? 1) : 0,
           completedDeliveries: showPrivate ? Number(c.completed_deliveries ?? 0) : 0,
-          ratingAvg: Number(c.rating_avg ?? 5),
+          ratingAvg: showPrivate ? Number(c.rating_avg ?? 5) : 0,
           agreementAcceptedAt: showPrivate
             ? ((c.courier_agreement_accepted_at as Date | null)?.toISOString() ?? null)
             : null,
