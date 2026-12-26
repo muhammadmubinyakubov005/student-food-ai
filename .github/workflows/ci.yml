@@ -59,7 +59,7 @@ jobs:
       - run: npm run test:p1
 
   pg17-001-trigger-test:
-    name: PostgreSQL 17 — 001_core_schema Trigger Idempotency
+    name: PostgreSQL 17 — 001 & 002 Schema/RLS Verification
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -88,6 +88,7 @@ jobs:
       - run: npm install
       - run: npm run typecheck
       - run: npm run test:001-pg17
+      - run: npm run test:002-pg17
 
   web:
     name: Web Frontend (Lint, Typecheck, Build)

@@ -167,6 +167,14 @@ describe("P0 Security Hardening Suite", () => {
     assert.doesNotMatch(mig001, /\bDROP\s+TRIGGER\b/i);
     assert.match(mig001, /\bFROM\s+pg_trigger\b/i);
 
+    // 002 must NOT use DROP POLICY (uses fail-closed pg_policies inspection instead)
+    const mig002 = fs.readFileSync(
+      path.join(repoRoot, "supabase/migrations/002_rls_security.sql"),
+      "utf8"
+    );
+    assert.doesNotMatch(mig002, /\bDROP\s+POLICY\b/i);
+    assert.match(mig002, /\bFROM\s+pg_policies\b/i);
+
     // 004 must NOT add public.orders to supabase_realtime (PIN WAL leak prevention)
     const mig004 = fs.readFileSync(
       path.join(repoRoot, "supabase/migrations/004_realtime_and_auth.sql"),
