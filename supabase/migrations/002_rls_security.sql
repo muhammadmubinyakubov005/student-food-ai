@@ -1,7 +1,7 @@
 -- ============================================================================
 -- Migration 002: Row-Level Security (RLS) Policies — Student Food AI
 -- Enables RLS on all 16 public tables with least-privilege owner predicates.
--- No DROP POLICY statements: inspects pg_policies and fails closed if any
+-- Zero destructive policy drops: inspects pg_policies and fails closed if any
 -- existing policy differs from the expected definition.
 -- No deprecated auth.role() usage; UPDATE policies enforce USING + WITH CHECK.
 -- Note: voice-server uses SUPABASE_SERVICE_ROLE_KEY strictly on the backend.
