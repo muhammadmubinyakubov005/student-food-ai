@@ -16,6 +16,7 @@
     "test:anon-audit-pg17": "tsx --test tests/anon-write-audit-pg17.test.ts",
     "test:004-pg17": "tsx --test tests/004-realtime-and-auth-pg17.test.ts",
     "test:005-pg17": "tsx --test tests/005-p0-security-hardening-pg17.test.ts",
+    "test:006-pg17": "tsx --test tests/006-p1-production-architecture-pg17.test.ts",
     "test:all": "tsx --test tests/*.test.ts",
     "start": "node dist/server.js"
   },
