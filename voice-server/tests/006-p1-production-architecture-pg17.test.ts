@@ -369,7 +369,10 @@ describe("006_p1_production_architecture.sql — PostgreSQL 17.12 Hardening Suit
       await assertRejected(cc, "sp_csid",  `UPDATE public.couriers SET student_id = $2 WHERE id = $1`, [IDS.courId, IDS.studA], null, /Forbidden: courier metrics/i);
       await assertRejected(cc, "sp_ctier", `UPDATE public.couriers SET trust_tier = 3 WHERE id = $1`, [IDS.courId], null, /Forbidden: courier metrics/i);
       await assertRejected(cc, "sp_cearn", `UPDATE public.couriers SET total_earnings_usd = 9999 WHERE id = $1`, [IDS.courId], null, /Forbidden: courier metrics/i);
-      await assertRejected(cc, "sp_cres",  `UPDATE public.couriers SET rolling_reserve_usd = 0 WHERE id = $1`, [IDS.courId], null, /Forbidden: courier metrics/i);
+      await assertRejected(cc, "sp_cres",  `UPDATE public.couriers SET rolling_reserve_usd = 50 WHERE id = $1`, [IDS.courId], null, /Forbidden: courier metrics/i);
+      await assertRejected(cc, "sp_cmb",   `UPDATE public.couriers SET max_batch_size = 10 WHERE id = $1`, [IDS.courId], null, /Forbidden: courier metrics/i);
+      await assertRejected(cc, "sp_ccd",   `UPDATE public.couriers SET completed_deliveries = 99 WHERE id = $1`, [IDS.courId], null, /Forbidden: courier metrics/i);
+      await assertRejected(cc, "sp_crat",  `UPDATE public.couriers SET rating_avg = 1.00 WHERE id = $1`, [IDS.courId], null, /Forbidden: courier metrics/i);
 
       const ok = await cc.query<{ is_online: boolean }>(`UPDATE public.couriers SET is_online = TRUE, current_zone = 'North' WHERE id = $1 RETURNING is_online`, [IDS.courId]);
       assert.equal(ok.rows[0].is_online, true);
