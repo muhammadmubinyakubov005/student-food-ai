@@ -58,9 +58,22 @@ export function createApiRouter(
   options?: { disablePinRateLimit?: boolean }
 ): Router {
   const router = Router();
+  const noopLimiter = (_req: unknown, _res: unknown, next: () => void) => next();
   const pinRateLimiter = options?.disablePinRateLimit
-    ? (_req: unknown, _res: unknown, next: () => void) => next()
-    : createRateLimiter({ windowMs: 5 * 60_000, max: 15, keyPrefix: "pin" });
+    ? noopLimiter
+    : createRateLimiter({ windowMs: 5 * 60_000, max: 15, keyPrefix: "pin", keyByUser: true });
+  const courierApplyLimiter = options?.disablePinRateLimit
+    ? noopLimiter
+    : createRateLimiter({ windowMs: 15 * 60_000, max: 10, keyPrefix: "courier-apply", keyByUser: true });
+  const courierAcceptLimiter = options?.disablePinRateLimit
+    ? noopLimiter
+    : createRateLimiter({ windowMs: 60_000, max: 30, keyPrefix: "courier-accept", keyByUser: true });
+  const courierSelfWriteLimiter = options?.disablePinRateLimit
+    ? noopLimiter
+    : createRateLimiter({ windowMs: 60_000, max: 30, keyPrefix: "courier-self-write", keyByUser: true });
+  const adminCourierWriteLimiter = options?.disablePinRateLimit
+    ? noopLimiter
+    : createRateLimiter({ windowMs: 60_000, max: 30, keyPrefix: "admin-courier-write", keyByUser: true });
 
   router.get("/health", (_req, res) => {
     const paySecrets = getPaymentSecrets();
@@ -330,6 +343,7 @@ export function createApiRouter(
   router.post(
     "/api/orders/:id/accept",
     requireRoles("courier", "student", "admin"),
+    courierAcceptLimiter,
     async (req, res) => {
       const actor = await resolveActorFromRequest(req);
       try {
@@ -497,6 +511,7 @@ export function createApiRouter(
   router.post(
     "/api/couriers/apply",
     requireRoles("student", "courier"),
+    courierApplyLimiter,
     async (req, res) => {
       try {
         const actor = await resolveActorFromRequest(req);
@@ -517,6 +532,7 @@ export function createApiRouter(
   router.post(
     "/api/couriers/me/online",
     requireRoles("courier", "student", "admin"),
+    courierSelfWriteLimiter,
     async (req, res) => {
       const actor = await resolveActorFromRequest(req);
       try {
@@ -557,6 +573,7 @@ export function createApiRouter(
   router.post(
     "/api/couriers/me/agreement",
     requireRoles("courier", "student"),
+    courierSelfWriteLimiter,
     async (req, res) => {
       const actor = await resolveActorFromRequest(req);
       try {
@@ -764,7 +781,11 @@ export function createApiRouter(
     }
   });
 
-  router.post("/api/admin/couriers/:id/review", requireAdminAuth, async (req, res) => {
+  router.post(
+    "/api/admin/couriers/:id/review",
+    requireAdminAuth,
+    adminCourierWriteLimiter,
+    async (req, res) => {
     const actor = await resolveActorFromRequest(req);
     try {
       if (!isPgConfigured()) {
@@ -781,7 +802,11 @@ export function createApiRouter(
     }
   });
 
-  router.post("/api/admin/couriers/:id/suspend", requireAdminAuth, async (req, res) => {
+  router.post(
+    "/api/admin/couriers/:id/suspend",
+    requireAdminAuth,
+    adminCourierWriteLimiter,
+    async (req, res) => {
     const actor = await resolveActorFromRequest(req);
     try {
       if (!isPgConfigured()) {
@@ -798,7 +823,11 @@ export function createApiRouter(
     }
   });
 
-  router.post("/api/admin/couriers/:id/reinstate", requireAdminAuth, async (req, res) => {
+  router.post(
+    "/api/admin/couriers/:id/reinstate",
+    requireAdminAuth,
+    adminCourierWriteLimiter,
+    async (req, res) => {
     const actor = await resolveActorFromRequest(req);
     try {
       if (!isPgConfigured()) {

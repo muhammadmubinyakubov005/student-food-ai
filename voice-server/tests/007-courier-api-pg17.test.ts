@@ -600,4 +600,64 @@ describe("007 Phase 2 — Student-Courier Backend API (PG 17.12)", { skip: !DB_U
     assert.equal(extraMsgRole, 0);
     await pool.query(`UPDATE public.users SET role = 'student'::public.user_role WHERE id = $1`, [IDS.userStudC]);
   });
+
+  it("6. P2-4: Same-courier parallel max_batch_size=1 race returns [200, 409] & per-route rate limit enforces 429", async () => {
+    // Create two fresh delivery orders by Student C
+    const rOrd1 = await req(srv.url, "/api/orders", {
+      method: "POST",
+      token: "tok-sc",
+      body: JSON.stringify({ batchId, quantity: 1, fulfillmentMode: "student_delivery", idempotencyKey: "api007-p24-race-1" }),
+    });
+    const rOrd2 = await req(srv.url, "/api/orders", {
+      method: "POST",
+      token: "tok-sc",
+      body: JSON.stringify({ batchId, quantity: 1, fulfillmentMode: "student_delivery", idempotencyKey: "api007-p24-race-2" }),
+    });
+    assert.equal(rOrd1.status, 201);
+    assert.equal(rOrd2.status, 201);
+    const race1Id = String(rOrd1.body.id);
+    const race2Id = String(rOrd2.body.id);
+
+    // Ensure Courier A (max_batch_size = 1) has 0 active deliveries and is online
+    await pool.query(`UPDATE public.orders SET status = 'delivered' WHERE courier_id = $1 AND status IN ('courier_assigned', 'picked_up')`, [courAId]);
+
+    // Same courier fires two concurrent accepts on two different orders -> strictly [200, 409] (MAX_BATCH_SIZE_REACHED)
+    const [p1, p2] = await Promise.all([
+      req(srv.url, `/api/orders/${race1Id}/accept`, { method: "POST", token: "tok-sa" }),
+      req(srv.url, `/api/orders/${race2Id}/accept`, { method: "POST", token: "tok-sa" }),
+    ]);
+    assert.deepEqual([p1.status, p2.status].sort(), [200, 409]);
+    const loser = p1.status === 409 ? p1 : p2;
+    assert.equal(loser.body.code, "MAX_BATCH_SIZE_REACHED");
+
+    const activeCnt = await pool.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM public.orders WHERE courier_id = $1 AND status IN ('courier_assigned', 'picked_up')`,
+      [courAId]
+    );
+    assert.equal(Number(activeCnt.rows[0].cnt), 1);
+
+    // Per-route user rate limit on POST /api/couriers/apply (max 10 / 15m) -> 11th request returns 429
+    const { server: rlServer } = createApp({
+      disableRateLimit: false,
+      tokenVerifier: async (t) => ACTORS[t] ?? null,
+    });
+    await new Promise<void>((resolve) => rlServer.listen(0, "127.0.0.1", () => resolve()));
+    const rlPort = (rlServer.address() as AddressInfo).port;
+    const rlUrl = `http://127.0.0.1:${rlPort}`;
+    try {
+      let saw429 = false;
+      for (let i = 0; i < 11; i++) {
+        const res = await req(rlUrl, "/api/couriers/apply", {
+          method: "POST",
+          token: "tok-sa",
+          body: JSON.stringify({ dateOfBirth: dobYearsAgo(21), legalEligibilityDeclared: true }),
+        });
+        if (i < 10) assert.notEqual(res.status, 429);
+        if (res.status === 429) saw429 = true;
+      }
+      assert.equal(saw429, true);
+    } finally {
+      await new Promise<void>((resolve, reject) => rlServer.close((e) => (e ? reject(e) : resolve())));
+    }
+  });
 });

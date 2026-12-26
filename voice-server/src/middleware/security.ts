@@ -306,6 +306,7 @@ export function createRateLimiter(options: {
   windowMs: number;
   max: number;
   keyPrefix: string;
+  keyByUser?: boolean;
 }) {
   const buckets = new Map<string, RateBucket>();
 
@@ -317,7 +318,12 @@ export function createRateLimiter(options: {
         .split(",")[0]
         .trim() ||
       "unknown";
-    const key = `${options.keyPrefix}:${clientIp}`;
+    const actor = (req as Request & { actor?: AuthActor }).actor;
+    const identity =
+      options.keyByUser && actor?.authenticated && actor.authUserId
+        ? `u:${actor.authUserId}`
+        : `ip:${clientIp}`;
+    const key = `${options.keyPrefix}:${identity}`;
 
     let bucket = buckets.get(key);
     if (!bucket || now >= bucket.resetAt) {
