@@ -573,7 +573,9 @@ describe("007 Phase 2 — Student-Courier Backend API (PG 17.12)", { skip: !DB_U
 
     const openWsAndAwaitFirst = (token: string) =>
       new Promise<WebSocket>((resolve, reject) => {
-        const ws = new WebSocket(`${srv.wsUrl}/ws/dashboard?token=${token}`);
+        const ws = new WebSocket(`${srv.wsUrl}/ws/dashboard`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
         ws.once("message", () => resolve(ws));
         ws.once("error", reject);
       });

@@ -12,6 +12,7 @@ import { createTwilioRouter } from "./routes/twilio.js";
 import { createPaymentsRouter } from "./routes/payments.js";
 import {
   AuthActor,
+  consumeDashboardWsTicket,
   createRateLimiter,
   extractBearerToken,
   resolveActorFromToken,
@@ -136,23 +137,56 @@ export function createApp(options?: CreateAppOptions) {
     const url = new URL(request.url ?? "/", `http://localhost:${config.port}`);
 
     if (url.pathname === "/ws/dashboard") {
-      const token =
-        String(url.searchParams.get("token") ?? "").trim() ||
-        extractBearerToken(request.headers.authorization);
+      // F-20-3: Strictly forbid raw JWT in URL query string (?token=...) to prevent proxy/access log leakage
+      if (url.searchParams.has("token")) {
+        ws.close(
+          4001,
+          "Unauthorized: raw JWT in query string is forbidden; use Authorization header or single-use WS ticket"
+        );
+        return;
+      }
 
-      void resolveActorFromToken(token).then(async (actor) => {
-        if (!actor.authenticated || !actor.isActive) {
-          ws.close(4001, "Unauthorized: valid JWT required for dashboard WebSocket");
-          return;
+      const wsTicket = String(url.searchParams.get("ticket") ?? "").trim();
+      const bearerHeader = extractBearerToken(request.headers.authorization);
+
+      // F-22-2B: Reject ambiguous dual credentials (?ticket= and Authorization header together)
+      if (wsTicket && bearerHeader) {
+        ws.close(
+          4001,
+          "Unauthorized: provide either Authorization header or single-use WS ticket, not both"
+        );
+        return;
+      }
+
+      const resolveWsActor = async (): Promise<AuthActor | null> => {
+        if (wsTicket) {
+          return consumeDashboardWsTicket(wsTicket);
         }
-        dashboardClients.set(ws, actor);
-        const snapshot = isPgConfigured()
-          ? await pgRepo.getSnapshotForActor(actor)
-          : store.getSnapshotForActor(actor);
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: "state_update", data: snapshot }));
+        if (bearerHeader) {
+          return resolveActorFromToken(bearerHeader);
         }
-      });
+        return null;
+      };
+
+      void resolveWsActor()
+        .then(async (actor) => {
+          if (!actor || !actor.authenticated || !actor.isActive) {
+            ws.close(4001, "Unauthorized: valid Authorization header or single-use WS ticket required");
+            return;
+          }
+          dashboardClients.set(ws, actor);
+          const snapshot = isPgConfigured()
+            ? await pgRepo.getSnapshotForActor(actor)
+            : store.getSnapshotForActor(actor);
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "state_update", data: snapshot }));
+          }
+        })
+        .catch(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.close(4001, "Authentication failed for dashboard WebSocket");
+          }
+        });
 
       ws.on("close", () => dashboardClients.delete(ws));
       return;

@@ -28,6 +28,26 @@ export const ANON_ACTOR: AuthActor = {
 
 export type TokenVerifier = (token: string) => Promise<AuthActor | null>;
 
+export const AUTH_FETCH_TIMEOUT_MS = 5_000;
+
+export class AuthProviderUnavailableError extends Error {
+  readonly statusCode = 503;
+  readonly code = "AUTH_PROVIDER_UNAVAILABLE";
+  constructor(message = "Authentication service temporarily unavailable.") {
+    super(message);
+    this.name = "AuthProviderUnavailableError";
+  }
+}
+
+export class WsTicketCapacityError extends Error {
+  readonly statusCode = 503;
+  readonly code = "WS_TICKET_CAPACITY_EXCEEDED";
+  constructor(message = "WebSocket ticket service is temporarily at capacity.") {
+    super(message);
+    this.name = "WsTicketCapacityError";
+  }
+}
+
 const VALID_ROLES = new Set<AuthRole>(["student", "courier", "restaurant", "admin"]);
 
 function timingSafeEqualStr(a: string, b: string): boolean {
@@ -47,29 +67,82 @@ export function isAdminApiKeyValid(providedKey: string): boolean {
  * Default JWT verifier: verifies Bearer token directly against Supabase Auth,
  * then resolves the authoritative role & active flag from public.users using
  * the server-side service role client. NEVER trusts user_metadata.role.
+ *
+ * Enforces a strict 5000ms fetch timeout and fails closed (503) if the Auth
+ * provider is unavailable or times out, rather than downgrading to ANON_ACTOR.
  */
-export async function verifySupabaseJwt(token: string): Promise<AuthActor | null> {
+export async function verifySupabaseJwt(
+  token: string,
+  timeoutMs = AUTH_FETCH_TIMEOUT_MS
+): Promise<AuthActor | null> {
   const cleanToken = token.trim();
   if (!cleanToken) return null;
 
-  const apikey = config.supabase.serviceRoleKey || config.supabase.publishableKey;
-  if (!config.supabase.url || !apikey) return null;
+  const supabaseUrl = (process.env.SUPABASE_URL ?? config.supabase.url).trim();
+  const apikey = (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ??
+    config.supabase.serviceRoleKey ??
+    process.env.SUPABASE_PUBLISHABLE_KEY ??
+    config.supabase.publishableKey ??
+    ""
+  ).trim();
+  if (!supabaseUrl || !apikey) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(1, timeoutMs));
 
   try {
-    const verifyResp = await fetch(`${config.supabase.url.replace(/\/$/, "")}/auth/v1/user`, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${cleanToken}`,
-        apikey,
-      },
-    });
-    if (!verifyResp.ok) return null;
+    let verifyResp: globalThis.Response;
+    try {
+      verifyResp = await fetch(`${supabaseUrl.replace(/\/$/, "")}/auth/v1/user`, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${cleanToken}`,
+          apikey,
+        },
+        signal: controller.signal,
+      });
+    } catch (err) {
+      const name = err instanceof Error ? err.name : "";
+      if (name === "AbortError" || name === "TimeoutError") {
+        throw new AuthProviderUnavailableError("Authentication provider request timed out.");
+      }
+      throw new AuthProviderUnavailableError("Authentication provider unreachable.");
+    }
 
-    const userJson = (await verifyResp.json()) as {
+    if (verifyResp.status === 401 || verifyResp.status === 403) {
+      return null;
+    }
+    if (!verifyResp.ok) {
+      if (verifyResp.status >= 500 || verifyResp.status === 429) {
+        throw new AuthProviderUnavailableError(
+          `Authentication provider unavailable (HTTP ${verifyResp.status}).`
+        );
+      }
+      return null;
+    }
+
+    let userJson: {
       id?: string;
       email?: string;
       user_metadata?: { full_name?: string };
     };
+    try {
+      userJson = (await verifyResp.json()) as {
+        id?: string;
+        email?: string;
+        user_metadata?: { full_name?: string };
+      };
+    } catch (err) {
+      const name = err instanceof Error ? err.name : "";
+      if (controller.signal.aborted || name === "AbortError" || name === "TimeoutError") {
+        throw new AuthProviderUnavailableError("Authentication provider response body timed out.");
+      }
+      if (err instanceof SyntaxError) {
+        throw new AuthProviderUnavailableError("Authentication provider returned invalid JSON payload.");
+      }
+      throw new AuthProviderUnavailableError("Authentication provider response stream failed.");
+    }
     const authUserId = String(userJson.id ?? "").trim();
     if (!authUserId) return null;
 
@@ -89,7 +162,7 @@ export async function verifySupabaseJwt(token: string): Promise<AuthActor | null
 
       if (error) {
         console.warn(`[Auth] public.users lookup failed for ${authUserId}: ${error.message}`);
-        return null;
+        throw new AuthProviderUnavailableError("User profile lookup unavailable.");
       }
 
       if (profile) {
@@ -118,14 +191,17 @@ export async function verifySupabaseJwt(token: string): Promise<AuthActor | null
       isActive: true,
       authMode: "supabase_jwt",
     };
-  } catch {
-    return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
 let activeTokenVerifier: TokenVerifier = verifySupabaseJwt;
 
 export function setTokenVerifierForTest(verifier: TokenVerifier | null): void {
+  if (isProductionEnv() && verifier !== null) {
+    throw new Error("FATAL: setTokenVerifierForTest() is strictly forbidden in production.");
+  }
   activeTokenVerifier = verifier ?? verifySupabaseJwt;
 }
 
@@ -134,6 +210,56 @@ export function extractBearerToken(authHeader?: string | string[]): string {
   const trimmed = raw.trim();
   if (!trimmed.toLowerCase().startsWith("bearer ")) return "";
   return trimmed.slice(7).trim();
+}
+
+// ----------------------------------------------------------------------------
+// Single-Use, Short-Lived Dashboard WebSocket Tickets (no JWT in URL query)
+// ----------------------------------------------------------------------------
+interface DashboardWsTicketEntry {
+  actor: AuthActor;
+  expiresAt: number;
+}
+
+const dashboardWsTickets = new Map<string, DashboardWsTicketEntry>();
+export const DASHBOARD_WS_TICKET_TTL_MS = 30_000;
+export const MAX_DASHBOARD_WS_TICKETS = 2_000;
+
+export function clearDashboardWsTicketsForTest(): void {
+  if (isProductionEnv()) {
+    throw new Error("FATAL: clearDashboardWsTicketsForTest() is forbidden in production.");
+  }
+  dashboardWsTickets.clear();
+}
+
+export function issueDashboardWsTicket(
+  actor: AuthActor,
+  ttlMs = DASHBOARD_WS_TICKET_TTL_MS,
+  maxTickets = MAX_DASHBOARD_WS_TICKETS
+): { ticket: string; expiresInSeconds: number } {
+  const now = Date.now();
+  // Always prune expired tickets before enforcing the hard cap
+  for (const [k, v] of dashboardWsTickets.entries()) {
+    if (now >= v.expiresAt) dashboardWsTickets.delete(k);
+  }
+  // Fail-closed when active ticket capacity is full (never evict active tickets)
+  if (dashboardWsTickets.size >= maxTickets) {
+    throw new WsTicketCapacityError();
+  }
+  const ticket = crypto.randomBytes(24).toString("base64url");
+  const safeTtlMs = Math.max(10, Math.min(60_000, ttlMs));
+  dashboardWsTickets.set(ticket, { actor, expiresAt: now + safeTtlMs });
+  return { ticket, expiresInSeconds: Math.ceil(safeTtlMs / 1000) };
+}
+
+export function consumeDashboardWsTicket(ticket: string): AuthActor | null {
+  const clean = ticket.trim();
+  if (!clean) return null;
+  const entry = dashboardWsTickets.get(clean);
+  if (!entry) return null;
+  // Strictly single-use: delete immediately before returning
+  dashboardWsTickets.delete(clean);
+  if (Date.now() >= entry.expiresAt) return null;
+  return entry.actor;
 }
 
 export async function resolveActorFromToken(
@@ -152,7 +278,9 @@ export async function resolveActorFromToken(
   }
   const cleanToken = token.trim();
   if (!cleanToken) return ANON_ACTOR;
-  const actor = await activeTokenVerifier(cleanToken);
+  // Defense-in-depth: production ALWAYS uses verifySupabaseJwt regardless of module state
+  const verifier = isProductionEnv() ? verifySupabaseJwt : activeTokenVerifier;
+  const actor = await verifier(cleanToken);
   return actor ?? ANON_ACTOR;
 }
 
@@ -180,7 +308,11 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
       }
       next();
     })
-    .catch(() => {
+    .catch((err) => {
+      if (err instanceof AuthProviderUnavailableError) {
+        res.status(503).json({ error: err.message, code: err.code });
+        return;
+      }
       res.status(401).json({ error: "Authentication failed." });
     });
 }
@@ -206,7 +338,11 @@ export function requireRoles(...allowedRoles: AuthRole[]) {
         }
         next();
       })
-      .catch(() => {
+      .catch((err) => {
+        if (err instanceof AuthProviderUnavailableError) {
+          res.status(503).json({ error: err.message, code: err.code });
+          return;
+        }
         res.status(401).json({ error: "Authentication failed." });
       });
   };

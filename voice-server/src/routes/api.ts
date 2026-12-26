@@ -31,11 +31,14 @@ import {
 } from "../geminiTools.js";
 import {
   AuthActor,
+  AuthProviderUnavailableError,
   createRateLimiter,
+  issueDashboardWsTicket,
   requireAdminAuth,
   requireAuth,
   requireRoles,
   resolveActorFromRequest,
+  WsTicketCapacityError,
 } from "../middleware/security.js";
 import { getSupabasePersistenceStatus } from "../supabaseSync.js";
 
@@ -46,6 +49,10 @@ async function snapshotFor(actor: AuthActor) {
 }
 
 function sendError(res: import("express").Response, err: unknown, fallback: string) {
+  if (err instanceof AuthProviderUnavailableError || err instanceof WsTicketCapacityError) {
+    res.status(err.statusCode).json({ error: err.message, code: err.code });
+    return;
+  }
   if (err instanceof HttpError) {
     res.status(err.statusCode).json({ error: err.message, code: err.code });
     return;
@@ -128,6 +135,17 @@ export function createApiRouter(
       isActive: actor.isActive,
       capabilities,
     });
+  });
+
+  // Single-use, short-lived (30s) opaque WebSocket ticket (prevents raw JWT in URL query strings)
+  router.post("/api/auth/ws-ticket", requireAuth, courierSelfWriteLimiter, async (req, res) => {
+    try {
+      const actor = await resolveActorFromRequest(req);
+      const issued = issueDashboardWsTicket(actor);
+      res.status(201).json(issued);
+    } catch (err) {
+      sendError(res, err, "Could not issue WebSocket ticket");
+    }
   });
 
   router.get("/api/admin/persistence-status", requireAdminAuth, async (_req, res) => {

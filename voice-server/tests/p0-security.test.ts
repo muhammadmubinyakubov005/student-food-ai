@@ -431,9 +431,18 @@ describe("P0 Security Hardening Suite", () => {
     });
     assert.equal(dashRejectCode, 4001);
 
-    // /ws/dashboard with student token -> receives scoped state (no payments/auditLogs)
-    const dashPayload = await new Promise<Record<string, unknown>>((resolve, reject) => {
+    // /ws/dashboard with raw ?token= query string -> rejected 4001 (F-20-3)
+    const dashQueryRejectCode = await new Promise<number>((resolve) => {
       const ws = new WebSocket(`${wsBaseUrl}/ws/dashboard?token=tok-student-a`);
+      ws.on("close", (code) => resolve(code));
+    });
+    assert.equal(dashQueryRejectCode, 4001);
+
+    // /ws/dashboard with Authorization Bearer header -> receives scoped state (no payments/auditLogs)
+    const dashPayload = await new Promise<Record<string, unknown>>((resolve, reject) => {
+      const ws = new WebSocket(`${wsBaseUrl}/ws/dashboard`, {
+        headers: { Authorization: "Bearer tok-student-a" },
+      });
       ws.on("message", (raw) => {
         const parsed = JSON.parse(raw.toString()) as { data: Record<string, unknown> };
         ws.close();
@@ -610,8 +619,8 @@ describe("P0 Security Hardening Suite", () => {
 
     // 4. WebSocket upgrade rejects untrusted Origin
     const wsStatus = await new Promise<number>((resolve) => {
-      const ws = new WebSocket(`${wsBaseUrl}/ws/dashboard?token=tok-student-a`, {
-        headers: { Origin: "https://evil.example.com" },
+      const ws = new WebSocket(`${wsBaseUrl}/ws/dashboard`, {
+        headers: { Origin: "https://evil.example.com", Authorization: "Bearer tok-student-a" },
       });
       ws.on("unexpected-response", (_req, res) => {
         resolve(res.statusCode ?? 0);
