@@ -90,6 +90,7 @@ jobs:
       - run: npm run test:001-pg17
       - run: npm run test:002-pg17
       - run: npm run test:003-pg17
+      - run: npm run test:anon-audit-pg17
 
   web:
     name: Web Frontend (Lint, Typecheck, Build)
