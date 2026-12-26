@@ -37,14 +37,42 @@
 ### 2. `002_rls_security.sql`
 - **Ta’siri:** Barcha 16 ta jadvalda RLS yoqadi va owner-scoped siyosatlarni o‘rnatadi.
 - **Pre-check:** `001_core_schema.sql` muvaffaqiyatli qo‘llanganligini tasdiqlang.
-- **Post-check:** `SELECT tablename, rowsecurity FROM pg_tables WHERE schemaname = 'public';` — barcha jadvallarda `rowsecurity = true`.
-- **Recovery:** `002_rls_security.sql` to‘liq idempotent (`DROP POLICY IF EXISTS` + `CREATE POLICY`); tuzatilgan versiyani qayta qo‘llash kifoya.
+- **Post-check:** `SELECT tablename, rowsecurity FROM pg_tables WHERE schemaname = 'public';` — barcha jadvallarda `rowsecurity = true`, `pg_policies` da 22 ta siyosat mavjud.
+- **Recovery:** `002_rls_security.sql` `DROP POLICY` ishlatmaydi; `pg_policies` orqali fail-closed tekshiruv qiladi va mavjud siyosat kutilgan ta’rifdan farq qilsa avtomatik o‘zgartirmasdan to‘xtaydi. Muammo bo‘lsa pre-migration `pg_dump` dan tiklang yoki aniq noto‘g‘ri siyosatni alohida audit bilan tuzating.
 
 ### 3. `003_seed_pilot.sql` *(Faqat dev/staging — Production’da ishlatilmaydi!)*
-- **Ta’siri:** Sintetik demo restoranlar, 2 talaba, 1 kuryer va 4 ta taom partiyasini qo‘shadi (`ON CONFLICT DO NOTHING`).
-- **Xavfsizlik:** `auth_user_id` siz demo **admin** akkaunti **olib tashlangan**. Admin huquqi faqat tasdiqlangan Supabase Auth foydalanuvchisiga beriladi.
+- **Ta’siri:** 3 ta sintetik restoran, 2 ta talaba, 1 ta kuryer va 4 ta taom partiyasini qo‘shadi. Barcha emaillar RFC 2606 `@seed.studentfood.invalid`, telefonlar non-routable `+99800000...`, Student ID lar `DEMO-TSUE-...`. Barcha `INSERT` lar to‘liq `ON CONFLICT DO NOTHING` va parent `EXISTS` himoyasi bilan yozilgan.
+- **Xavfsizlik:** `auth_user_id` siz demo **admin** akkaunti **olib tashlangan** (`admin` = 0). `auth_user_id IS NULL` bo‘lgani uchun hech bir `authenticated` foydalanuvchi PostgREST RLS orqali seed qatorlarini egallab ololmaydi.
 - **Post-check:** `SELECT COUNT(*) FROM public.users WHERE role = 'admin' AND auth_user_id IS NULL;` → **`0`**.
-- **Recovery:** Staging’da sintetik yozuvlarni tozalash kerak bo‘lsa, faqat ma’lum demo UUID’larni tekshirib olib tashlang yoki yangi staging backup’dan tiklang.
+- **Recovery (faqat dev/staging, teskari FK tartibida):**
+  ```sql
+  BEGIN;
+  DELETE FROM public.food_batches WHERE id IN (
+    '77777777-7777-7777-7777-777777777701',
+    '77777777-7777-7777-7777-777777777702',
+    '77777777-7777-7777-7777-777777777703',
+    '77777777-7777-7777-7777-777777777704'
+  );
+  DELETE FROM public.couriers WHERE id = '66666666-6666-6666-6666-666666666601';
+  DELETE FROM public.restaurants WHERE id IN (
+    '55555555-5555-5555-5555-555555555501',
+    '55555555-5555-5555-5555-555555555502',
+    '55555555-5555-5555-5555-555555555503'
+  );
+  DELETE FROM public.students WHERE id IN (
+    '44444444-4444-4444-4444-444444444401',
+    '44444444-4444-4444-4444-444444444402'
+  );
+  DELETE FROM public.users WHERE id IN (
+    '11111111-1111-1111-1111-111111111101',
+    '11111111-1111-1111-1111-111111111102',
+    '11111111-1111-1111-1111-111111111103',
+    '22222222-2222-2222-2222-222222222201',
+    '22222222-2222-2222-2222-222222222202'
+  ) AND email LIKE '%@seed.studentfood.invalid';
+  COMMIT;
+  ```
+  *Eslatma:* Agar buyurtma (`orders` / `order_items`) seed qatorlariga bog‘langan bo‘lsa, `ON DELETE RESTRICT` ularning tasodifan o‘chirib yuborilishini bloklaydi.
 
 ### 4. `004_realtime_and_auth.sql`
 - **Ta’siri:** Faqat `public.food_batches` jadvalini `supabase_realtime` publikatsiyasiga qo‘shadi va onboarding insert siyosatlarini yaratadi.

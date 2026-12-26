@@ -12,6 +12,7 @@
     "test:p1": "tsx --test tests/p1-database.test.ts",
     "test:001-pg17": "tsx --test tests/001-core-schema-pg17.test.ts",
     "test:002-pg17": "tsx --test tests/002-rls-security-pg17.test.ts",
+    "test:003-pg17": "tsx --test tests/003-seed-pilot-pg17.test.ts",
     "test:all": "tsx --test tests/*.test.ts",
     "start": "node dist/server.js"
   },
