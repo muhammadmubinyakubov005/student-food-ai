@@ -4,8 +4,13 @@ import { HttpError, store } from "../store.js";
 import { isPgConfigured } from "../db/pool.js";
 import { pgRepo } from "../db/repository.js";
 import {
+  adminCourierReinstateSchema,
+  adminCourierReviewSchema,
+  adminCourierSuspendSchema,
   adminUpdateStudentIdSchema,
+  courierApplySchema,
   courierBreachSchema,
+  courierOnlineSchema,
   createOrderSchema,
   deliverPinSchema,
   disputeResolveSchema,
@@ -91,6 +96,15 @@ export function createApiRouter(
   // Authoritative server-side role & profile lookup (reads public.users.role)
   router.get("/api/auth/me", requireAuth, async (req, res) => {
     const actor = await resolveActorFromRequest(req);
+    const capabilities = isPgConfigured()
+      ? await pgRepo.getAuthCapabilities(actor)
+      : {
+          studentVerificationState: "not_submitted" as const,
+          canOrder: actor.isActive && ["student", "courier", "admin"].includes(actor.role),
+          courierStatus: "not_applied" as const,
+          canApplyAsCourier: false,
+          canDeliver: actor.isActive && actor.role === "courier",
+        };
     res.json({
       authenticated: true,
       authUserId: actor.authUserId,
@@ -99,6 +113,7 @@ export function createApiRouter(
       fullName: actor.fullName ?? "",
       role: actor.role,
       isActive: actor.isActive,
+      capabilities,
     });
   });
 
@@ -220,6 +235,60 @@ export function createApiRouter(
   // --------------------------------------------------------------------------
   // ORDERS (ACID, Verified Student, Idempotency, Lifecycle, Ownership)
   // --------------------------------------------------------------------------
+  router.get(
+    "/api/orders/customer",
+    requireRoles("student", "courier", "admin"),
+    async (req, res) => {
+      try {
+        const actor = await resolveActorFromRequest(req);
+        if (!isPgConfigured()) {
+          res.status(503).json({ error: "PostgreSQL required.", code: "DB_REQUIRED" });
+          return;
+        }
+        const orders = await pgRepo.getCustomerOrders(actor);
+        res.json({ orders });
+      } catch (err) {
+        sendError(res, err, "Could not fetch customer orders");
+      }
+    }
+  );
+
+  router.get(
+    "/api/orders/courier/available",
+    requireRoles("student", "courier"),
+    async (req, res) => {
+      try {
+        const actor = await resolveActorFromRequest(req);
+        if (!isPgConfigured()) {
+          res.status(503).json({ error: "PostgreSQL required.", code: "DB_REQUIRED" });
+          return;
+        }
+        const result = await pgRepo.getCourierAvailableDeliveries(actor);
+        res.json(result);
+      } catch (err) {
+        sendError(res, err, "Could not fetch available deliveries");
+      }
+    }
+  );
+
+  router.get(
+    "/api/orders/courier/assigned",
+    requireRoles("student", "courier"),
+    async (req, res) => {
+      try {
+        const actor = await resolveActorFromRequest(req);
+        if (!isPgConfigured()) {
+          res.status(503).json({ error: "PostgreSQL required.", code: "DB_REQUIRED" });
+          return;
+        }
+        const orders = await pgRepo.getCourierAssignedDeliveries(actor);
+        res.json({ orders });
+      } catch (err) {
+        sendError(res, err, "Could not fetch assigned deliveries");
+      }
+    }
+  );
+
   router.post("/api/orders", requireRoles("student", "courier", "admin"), async (req, res) => {
     const actor = await resolveActorFromRequest(req);
     try {
@@ -399,7 +468,7 @@ export function createApiRouter(
   );
 
   // --------------------------------------------------------------------------
-  // COURIERS (Ownership enforced)
+  // COURIERS (Application, Ownership & Approved-Only Online Controls)
   // --------------------------------------------------------------------------
   router.get(
     "/api/couriers/me",
@@ -408,13 +477,59 @@ export function createApiRouter(
       try {
         const actor = await resolveActorFromRequest(req);
         if (!isPgConfigured()) {
-          res.json({ courier: null, mode: "in_memory" });
+          res.json({
+            status: "not_applied",
+            eligibleToApply: false,
+            requirements: { verifiedStudentRequired: true, minAgeYears: 18, legalDeclarationRequired: true },
+            courier: null,
+            mode: "in_memory",
+          });
           return;
         }
-        const courier = await pgRepo.getMyCourierProfile(actor);
-        res.json({ courier });
+        const result = await pgRepo.getMyCourierState(actor);
+        res.json(result);
       } catch (err) {
         sendError(res, err, "Could not fetch courier profile");
+      }
+    }
+  );
+
+  router.post(
+    "/api/couriers/apply",
+    requireRoles("student", "courier"),
+    async (req, res) => {
+      try {
+        const actor = await resolveActorFromRequest(req);
+        if (!isPgConfigured()) {
+          res.status(503).json({ error: "PostgreSQL required for courier applications.", code: "DB_REQUIRED" });
+          return;
+        }
+        const parsed = parseWithZod(courierApplySchema, req.body);
+        const courier = await pgRepo.applyAsCourier(actor, parsed);
+        broadcastState();
+        res.status(201).json({ status: courier.courierStatus, courier });
+      } catch (err) {
+        sendError(res, err, "Could not submit courier application");
+      }
+    }
+  );
+
+  router.post(
+    "/api/couriers/me/online",
+    requireRoles("courier", "student", "admin"),
+    async (req, res) => {
+      const actor = await resolveActorFromRequest(req);
+      try {
+        if (!isPgConfigured()) {
+          res.status(503).json({ error: "PostgreSQL required.", code: "DB_REQUIRED" });
+          return;
+        }
+        const parsed = parseWithZod(courierOnlineSchema, req.body ?? {});
+        const courier = await pgRepo.setMyCourierOnline(actor, parsed.isOnline);
+        broadcastState();
+        res.json({ ...courier, state: await snapshotFor(actor) });
+      } catch (err) {
+        sendError(res, err, "Could not update courier online status");
       }
     }
   );
@@ -426,8 +541,10 @@ export function createApiRouter(
       const actor = await resolveActorFromRequest(req);
       try {
         const courierId = String(req.params.id ?? "");
+        const explicitOnline =
+          typeof req.body?.isOnline === "boolean" ? Boolean(req.body.isOnline) : undefined;
         const courier = isPgConfigured()
-          ? await pgRepo.toggleCourierOnline(actor, courierId)
+          ? await pgRepo.toggleCourierOnline(actor, courierId, explicitOnline)
           : store.toggleCourierOnline(courierId);
         broadcastState();
         res.json({ ...courier, state: await snapshotFor(actor) });
@@ -614,6 +731,71 @@ export function createApiRouter(
     }
   });
 
+  router.get("/api/admin/couriers/applications", requireAdminAuth, async (req, res) => {
+    const actor = await resolveActorFromRequest(req);
+    try {
+      if (!isPgConfigured()) {
+        res.status(503).json({ error: "DATABASE_URL required.", code: "DB_REQUIRED" });
+        return;
+      }
+      const applications = await pgRepo.listCourierApplications(actor);
+      res.json({ applications });
+    } catch (err) {
+      sendError(res, err, "Could not fetch courier applications");
+    }
+  });
+
+  router.post("/api/admin/couriers/:id/review", requireAdminAuth, async (req, res) => {
+    const actor = await resolveActorFromRequest(req);
+    try {
+      if (!isPgConfigured()) {
+        res.status(503).json({ error: "DATABASE_URL required.", code: "DB_REQUIRED" });
+        return;
+      }
+      const courierId = String(req.params.id ?? "");
+      const parsed = parseWithZod(adminCourierReviewSchema, req.body);
+      const result = await pgRepo.reviewCourierApplication(actor, courierId, parsed);
+      broadcastState();
+      res.json({ ...result, state: await snapshotFor(actor) });
+    } catch (err) {
+      sendError(res, err, "Could not review courier application");
+    }
+  });
+
+  router.post("/api/admin/couriers/:id/suspend", requireAdminAuth, async (req, res) => {
+    const actor = await resolveActorFromRequest(req);
+    try {
+      if (!isPgConfigured()) {
+        res.status(503).json({ error: "DATABASE_URL required.", code: "DB_REQUIRED" });
+        return;
+      }
+      const courierId = String(req.params.id ?? "");
+      const parsed = parseWithZod(adminCourierSuspendSchema, req.body);
+      const result = await pgRepo.suspendCourier(actor, courierId, parsed);
+      broadcastState();
+      res.json({ ...result, state: await snapshotFor(actor) });
+    } catch (err) {
+      sendError(res, err, "Could not suspend courier");
+    }
+  });
+
+  router.post("/api/admin/couriers/:id/reinstate", requireAdminAuth, async (req, res) => {
+    const actor = await resolveActorFromRequest(req);
+    try {
+      if (!isPgConfigured()) {
+        res.status(503).json({ error: "DATABASE_URL required.", code: "DB_REQUIRED" });
+        return;
+      }
+      const courierId = String(req.params.id ?? "");
+      const parsed = parseWithZod(adminCourierReinstateSchema, req.body ?? {});
+      const result = await pgRepo.reinstateCourier(actor, courierId, parsed);
+      broadcastState();
+      res.json({ ...result, state: await snapshotFor(actor) });
+    } catch (err) {
+      sendError(res, err, "Could not reinstate courier");
+    }
+  });
+
   router.post("/api/admin/students/:id/verify", requireAdminAuth, async (req, res) => {
     const actor = await resolveActorFromRequest(req);
     try {
@@ -674,13 +856,12 @@ export function createApiRouter(
       res.status(403).json({ error: "Forbidden: restaurant accounts cannot impersonate students in Voice AI." });
       return;
     }
-    if (requestedRole === "courier" && actor.role !== "courier" && actor.role !== "admin") {
-      const canActAsCourier =
-        actor.role === "student" && isPgConfigured()
-          ? Boolean(await pgRepo.getMyCourierProfile(actor))
-          : false;
+    if (requestedRole === "courier" && actor.role !== "admin") {
+      const canActAsCourier = isPgConfigured()
+        ? (await pgRepo.getMyCourierState(actor)).status === "approved"
+        : actor.role === "courier";
       if (!canActAsCourier) {
-        res.status(403).json({ error: "Forbidden: courier profile required for courier voice tools." });
+        res.status(403).json({ error: "Forbidden: approved courier profile required for courier voice tools." });
         return;
       }
     }

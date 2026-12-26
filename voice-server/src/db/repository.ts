@@ -67,10 +67,71 @@ function mapPgError(err: unknown): never {
   if (pgErr?.code === "23514" && /Invalid order status transition/i.test(pgErr.message ?? "")) {
     throw new HttpError(409, "INVALID_STATUS_TRANSITION", pgErr.message ?? "Invalid status transition");
   }
+  if (pgErr?.code === "23514" && /self-delivery is not allowed/i.test(pgErr.message ?? "")) {
+    throw new HttpError(403, "SELF_DELIVERY_FORBIDDEN", pgErr.message ?? "Self-delivery is forbidden.");
+  }
+  if (pgErr?.code === "23514" && /at least 18 years old/i.test(pgErr.message ?? "")) {
+    throw new HttpError(400, "UNDERAGE_APPLICANT", pgErr.message ?? "Courier must be at least 18 years old.");
+  }
+  if (pgErr?.code === "23514" && /only approved couriers/i.test(pgErr.message ?? "")) {
+    throw new HttpError(403, "COURIER_NOT_APPROVED", pgErr.message ?? "Only approved couriers may be assigned.");
+  }
   if (pgErr?.code === "22P02") {
     throw new HttpError(400, "INVALID_ID_FORMAT", "Noto'g'ri ID formati.");
   }
   throw err;
+}
+
+export type CourierLifecycleStatus =
+  | "not_applied"
+  | "pending"
+  | "approved"
+  | "rejected"
+  | "suspended";
+
+function calculateAgeYears(dobInput: string | Date | null | undefined): number | null {
+  if (!dobInput) return null;
+  let iso = "";
+  if (dobInput instanceof Date) {
+    iso = dobInput.toISOString().slice(0, 10);
+  } else {
+    iso = String(dobInput).trim().slice(0, 10);
+  }
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const dob = new Date(Date.UTC(year, month - 1, day));
+  if (
+    dob.getUTCFullYear() !== year ||
+    dob.getUTCMonth() !== month - 1 ||
+    dob.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  const now = new Date();
+  if (dob.getTime() > now.getTime()) return null;
+  let age = now.getUTCFullYear() - year;
+  const monthDiff = now.getUTCMonth() - (month - 1);
+  if (monthDiff < 0 || (monthDiff === 0 && now.getUTCDate() < day)) {
+    age -= 1;
+  }
+  return age;
+}
+
+async function hasCourierEcosystemSchema(q: {
+  query: <T extends Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<{ rows: T[] }>;
+}): Promise<boolean> {
+  const { rows } = await q.query<{ has007: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM pg_attribute
+       WHERE attrelid = 'public.couriers'::regclass
+         AND attname = 'courier_status'
+         AND NOT attisdropped
+     ) AS has007`
+  );
+  return Boolean(rows[0]?.has007);
 }
 
 export class PgMarketplaceRepository {
@@ -451,29 +512,51 @@ export class PgMarketplaceRepository {
           throw new HttpError(404, "COURIER_NOT_FOUND", "Kuryer topilmadi.");
         }
         const safeDebt = Math.max(0.01, Math.min(1000, Number(debtUsd.toFixed(2))));
-        await client.query(`UPDATE public.couriers SET is_online = FALSE WHERE id = $1`, [courierId]);
-        const updatedUser = await client.query(
-          `UPDATE public.users
-           SET unpaid_debt = unpaid_debt + $2,
-               suspended_until = NOW() + INTERVAL '180 days',
-               suspension_reason = $3,
-               updated_at = NOW()
-           WHERE id = $1
-           RETURNING unpaid_debt, suspended_until`,
-          [found.rows[0].user_id, safeDebt, reason?.trim() || "Policy breach recorded by admin"]
-        );
+        const has007 = await hasCourierEcosystemSchema(client);
+        let unpaidDebtUsd = 0;
+        let suspendedUntilIso = "";
+        if (has007) {
+          const updatedCour = await client.query(
+            `UPDATE public.couriers
+             SET is_online = FALSE,
+                 courier_status = 'suspended'::public.courier_status,
+                 courier_unpaid_debt = courier_unpaid_debt + $2,
+                 courier_suspended_until = NOW() + INTERVAL '180 days',
+                 courier_suspension_reason = $3,
+                 updated_at = NOW()
+             WHERE id = $1
+             RETURNING courier_unpaid_debt, courier_suspended_until`,
+            [courierId, safeDebt, reason?.trim() || "Policy breach recorded by admin"]
+          );
+          unpaidDebtUsd = Number(updatedCour.rows[0].courier_unpaid_debt);
+          suspendedUntilIso = (updatedCour.rows[0].courier_suspended_until as Date).toISOString();
+        } else {
+          await client.query(`UPDATE public.couriers SET is_online = FALSE WHERE id = $1`, [courierId]);
+          const updatedUser = await client.query(
+            `UPDATE public.users
+             SET unpaid_debt = unpaid_debt + $2,
+                 suspended_until = NOW() + INTERVAL '180 days',
+                 suspension_reason = $3,
+                 updated_at = NOW()
+             WHERE id = $1
+             RETURNING unpaid_debt, suspended_until`,
+            [found.rows[0].user_id, safeDebt, reason?.trim() || "Policy breach recorded by admin"]
+          );
+          unpaidDebtUsd = Number(updatedUser.rows[0].unpaid_debt);
+          suspendedUntilIso = (updatedUser.rows[0].suspended_until as Date).toISOString();
+        }
         await insertAudit(client, {
           actorUserId: adminUserId,
           entityType: "courier",
           entityId: courierId,
           action: "COURIER_BREACH_RECORDED",
-          payload: { addedDebtUsd: safeDebt, totalDebtUsd: Number(updatedUser.rows[0].unpaid_debt) },
+          payload: { addedDebtUsd: safeDebt, totalDebtUsd: unpaidDebtUsd, courierScoped: has007 },
         });
         return {
           id: courierId,
           isOnline: false,
-          unpaidDebtUsd: Number(updatedUser.rows[0].unpaid_debt),
-          suspendedUntil: (updatedUser.rows[0].suspended_until as Date).toISOString(),
+          unpaidDebtUsd,
+          suspendedUntil: suspendedUntilIso,
         };
       });
     } catch (err) {
@@ -489,27 +572,47 @@ export class PgMarketplaceRepository {
       return await withTransaction(async (client) => {
         const adminUserId =
           adminActor.userId && isUuid(adminActor.userId) ? adminActor.userId : null;
-        const found = await client.query<{ id: string; user_id: string; unpaid_debt: string }>(
-          `SELECT c.id, c.user_id, u.unpaid_debt
-           FROM public.couriers c
-           JOIN public.users u ON u.id = c.user_id
-           WHERE c.id = $1
-           FOR UPDATE OF u`,
-          [courierId]
-        );
-        if (found.rows.length === 0) {
-          throw new HttpError(404, "COURIER_NOT_FOUND", "Kuryer topilmadi.");
+        const has007 = await hasCourierEcosystemSchema(client);
+        let userId = "";
+        let paid = 0;
+        if (has007) {
+          const found = await client.query<{ id: string; user_id: string; courier_unpaid_debt: string }>(
+            `SELECT id, user_id, courier_unpaid_debt FROM public.couriers WHERE id = $1 FOR UPDATE`,
+            [courierId]
+          );
+          if (found.rows.length === 0) {
+            throw new HttpError(404, "COURIER_NOT_FOUND", "Kuryer topilmadi.");
+          }
+          userId = found.rows[0].user_id;
+          paid = Number(found.rows[0].courier_unpaid_debt);
+          await client.query(
+            `UPDATE public.couriers SET courier_unpaid_debt = 0, updated_at = NOW() WHERE id = $1`,
+            [courierId]
+          );
+        } else {
+          const found = await client.query<{ id: string; user_id: string; unpaid_debt: string }>(
+            `SELECT c.id, c.user_id, u.unpaid_debt
+             FROM public.couriers c
+             JOIN public.users u ON u.id = c.user_id
+             WHERE c.id = $1
+             FOR UPDATE OF u`,
+            [courierId]
+          );
+          if (found.rows.length === 0) {
+            throw new HttpError(404, "COURIER_NOT_FOUND", "Kuryer topilmadi.");
+          }
+          userId = found.rows[0].user_id;
+          paid = Number(found.rows[0].unpaid_debt);
+          await client.query(
+            `UPDATE public.users SET unpaid_debt = 0, updated_at = NOW() WHERE id = $1`,
+            [userId]
+          );
         }
-        const paid = Number(found.rows[0].unpaid_debt);
-        await client.query(
-          `UPDATE public.users SET unpaid_debt = 0, updated_at = NOW() WHERE id = $1`,
-          [found.rows[0].user_id]
-        );
         if (paid > 0) {
           await client.query(
             `INSERT INTO public.transactions (user_id, tx_type, amount_usd, direction, note)
              VALUES ($1, 'courier_debt_settlement', $2, 'credit', 'Debt settled by admin')`,
-            [found.rows[0].user_id, paid]
+            [userId, paid]
           );
         }
         await insertAudit(client, {
@@ -517,7 +620,7 @@ export class PgMarketplaceRepository {
           entityType: "courier",
           entityId: courierId,
           action: "COURIER_DEBT_SETTLED",
-          payload: { settledUsd: paid },
+          payload: { settledUsd: paid, courierScoped: has007 },
         });
         return { id: courierId, unpaidDebtUsd: 0, settledUsd: paid };
       });
@@ -541,21 +644,34 @@ export class PgMarketplaceRepository {
         if (found.rows.length === 0) {
           throw new HttpError(404, "COURIER_NOT_FOUND", "Kuryer topilmadi.");
         }
-        await client.query(
-          `UPDATE public.users
-           SET unpaid_debt = 0,
-               suspended_until = NULL,
-               suspension_reason = NULL,
-               updated_at = NOW()
-           WHERE id = $1`,
-          [found.rows[0].user_id]
-        );
+        const has007 = await hasCourierEcosystemSchema(client);
+        if (has007) {
+          await client.query(
+            `UPDATE public.couriers
+             SET courier_unpaid_debt = 0,
+                 courier_suspended_until = NULL,
+                 courier_suspension_reason = NULL,
+                 updated_at = NOW()
+             WHERE id = $1`,
+            [courierId]
+          );
+        } else {
+          await client.query(
+            `UPDATE public.users
+             SET unpaid_debt = 0,
+                 suspended_until = NULL,
+                 suspension_reason = NULL,
+                 updated_at = NOW()
+             WHERE id = $1`,
+            [found.rows[0].user_id]
+          );
+        }
         await insertAudit(client, {
           actorUserId: adminUserId,
           entityType: "courier",
           entityId: courierId,
           action: "COURIER_LOCK_RESET",
-          payload: {},
+          payload: { courierScoped: has007 },
         });
         return { id: courierId, unpaidDebtUsd: 0, suspendedUntil: null };
       });
@@ -1236,25 +1352,123 @@ export class PgMarketplaceRepository {
   }
 
   // --------------------------------------------------------------------------
-  // COURIER OWNERSHIP & CONCURRENCY-SAFE ORDER ACCEPT
+  // STUDENT-COURIER CAPABILITIES, APPLICATION, ADMIN REVIEW & OWNERSHIP
   // --------------------------------------------------------------------------
-  async getMyCourierProfile(actor: AuthActor) {
+  async getAuthCapabilities(actor: AuthActor) {
     const pool = getDbPool();
-    if (!pool) throw new HttpError(503, "DB_UNAVAILABLE", "Database unavailable");
-    const { rows } = await pool.query(
-      `SELECT c.*, u.full_name, u.suspended_until, u.unpaid_debt
-       FROM public.couriers c
-       JOIN public.users u ON u.id = c.user_id
-       WHERE u.auth_user_id = $1
-       LIMIT 1`,
-      [actor.authUserId]
-    );
-    if (rows.length === 0) return null;
-    const c = rows[0];
+    if (!pool || !actor.authenticated || !actor.authUserId || !isUuid(actor.authUserId)) {
+      return {
+        studentVerificationState: "not_submitted" as const,
+        canOrder: false,
+        courierStatus: "not_applied" as CourierLifecycleStatus,
+        canApplyAsCourier: false,
+        canDeliver: false,
+      };
+    }
+    const has007 = await hasCourierEcosystemSchema(pool);
+    const [stRes, courRes] = await Promise.all([
+      pool.query<{ verification_state: string }>(
+        `SELECT s.verification_state::text
+         FROM public.students s
+         JOIN public.users u ON u.id = s.user_id
+         WHERE u.auth_user_id = $1
+         LIMIT 1`,
+        [actor.authUserId]
+      ),
+      has007
+        ? pool.query<{
+            courier_status: string;
+            age_verified_at: Date | null;
+            courier_agreement_accepted_at: Date | null;
+            courier_suspended_until: Date | null;
+            courier_unpaid_debt: string;
+          }>(
+            `SELECT c.courier_status::text, c.age_verified_at,
+                    c.courier_agreement_accepted_at, c.courier_suspended_until,
+                    c.courier_unpaid_debt
+             FROM public.couriers c
+             JOIN public.users u ON u.id = c.user_id
+             WHERE u.auth_user_id = $1
+             LIMIT 1`,
+            [actor.authUserId]
+          )
+        : pool.query<{ id: string }>(
+            `SELECT c.id
+             FROM public.couriers c
+             JOIN public.users u ON u.id = c.user_id
+             WHERE u.auth_user_id = $1
+             LIMIT 1`,
+            [actor.authUserId]
+          ),
+    ]);
+
+    const studentVerificationState =
+      stRes.rows.length > 0
+        ? (stRes.rows[0].verification_state as "pending" | "verified" | "rejected")
+        : ("not_submitted" as const);
+    const isVerifiedStudent = studentVerificationState === "verified";
+    const canOrder =
+      actor.isActive &&
+      (actor.role === "admin" || ((actor.role === "student" || actor.role === "courier") && isVerifiedStudent));
+
+    let courierStatus: CourierLifecycleStatus = "not_applied";
+    let canDeliver = false;
+    if (courRes.rows.length > 0) {
+      if (has007) {
+        const cr = courRes.rows[0] as {
+          courier_status: string;
+          age_verified_at: Date | null;
+          courier_suspended_until: Date | null;
+          courier_unpaid_debt: string;
+        };
+        courierStatus = (cr.courier_status as CourierLifecycleStatus) || "pending";
+        const unlocked = isAccountUnlocked(
+          cr.courier_suspended_until ? cr.courier_suspended_until.toISOString() : null,
+          Number(cr.courier_unpaid_debt ?? 0)
+        ).unlocked;
+        canDeliver =
+          actor.isActive &&
+          courierStatus === "approved" &&
+          Boolean(cr.age_verified_at) &&
+          unlocked;
+      } else {
+        courierStatus = "approved";
+        canDeliver = actor.isActive;
+      }
+    }
+
+    const canApplyAsCourier =
+      actor.isActive &&
+      (actor.role === "student" || actor.role === "courier") &&
+      isVerifiedStudent &&
+      (courierStatus === "not_applied" || courierStatus === "rejected");
+
+    return {
+      studentVerificationState,
+      canOrder,
+      courierStatus,
+      canApplyAsCourier,
+      canDeliver,
+    };
+  }
+
+  private formatCourierSelfRow(c: Record<string, unknown>, has007: boolean) {
+    const status: CourierLifecycleStatus = has007
+      ? ((c.courier_status as CourierLifecycleStatus) || "pending")
+      : "approved";
+    const ageYears = has007 ? calculateAgeYears(c.date_of_birth as string | Date | null) : null;
+    const suspUntil = has007
+      ? ((c.courier_suspended_until as Date | null)?.toISOString() ?? null)
+      : ((c.suspended_until as Date | null)?.toISOString() ?? null);
+    const debtUsd = has007
+      ? Number(c.courier_unpaid_debt ?? 0)
+      : Number(c.unpaid_debt ?? 0);
+
     return {
       id: c.id as string,
       userId: c.user_id as string,
       name: c.full_name as string,
+      courierStatus: status,
       isOnline: Boolean(c.is_online),
       transportMode: c.transport_mode as string,
       currentZone: c.current_zone as string,
@@ -1265,18 +1479,550 @@ export class PgMarketplaceRepository {
       agreementAcceptedAt: (c.courier_agreement_accepted_at as Date | null)?.toISOString() ?? null,
       rollingReserveUsd: Number(c.rolling_reserve_usd),
       totalEarningsUsd: Number(c.total_earnings_usd),
-      suspendedUntil: (c.suspended_until as Date | null)?.toISOString() ?? null,
-      unpaidDebtUsd: Number(c.unpaid_debt),
+      suspendedUntil: suspUntil,
+      unpaidDebtUsd: debtUsd,
+      legalEligibilityDeclared: has007 ? Boolean(c.legal_eligibility_declared) : true,
+      termsVersion: has007 ? ((c.terms_version as string | null) ?? null) : null,
+      appliedAt: has007 && c.applied_at instanceof Date ? c.applied_at.toISOString() : null,
+      ageVerified: has007 ? Boolean(c.age_verified_at) : true,
+      isAdult: ageYears !== null ? ageYears >= 18 : null,
+      reviewedAt: has007 && c.reviewed_at instanceof Date ? c.reviewed_at.toISOString() : null,
+      reviewNote: has007 ? ((c.review_note as string | null) ?? null) : null,
+      courierSuspendedUntil: has007 ? suspUntil : null,
+      courierSuspensionReason: has007 ? ((c.courier_suspension_reason as string | null) ?? null) : null,
+      courierUnpaidDebtUsd: has007 ? debtUsd : 0,
     };
   }
 
-  async toggleCourierOnline(actor: AuthActor, courierId: string) {
+  async getMyCourierState(actor: AuthActor) {
+    const pool = getDbPool();
+    if (!pool) throw new HttpError(503, "DB_UNAVAILABLE", "Database unavailable");
+    const has007 = await hasCourierEcosystemSchema(pool);
+    const [stRes, courRes] = await Promise.all([
+      pool.query<{ verification_state: string }>(
+        `SELECT s.verification_state::text
+         FROM public.students s
+         JOIN public.users u ON u.id = s.user_id
+         WHERE u.auth_user_id = $1
+         LIMIT 1`,
+        [actor.authUserId]
+      ),
+      pool.query(
+        `SELECT c.*, u.full_name, u.suspended_until, u.unpaid_debt
+         FROM public.couriers c
+         JOIN public.users u ON u.id = c.user_id
+         WHERE u.auth_user_id = $1
+         LIMIT 1`,
+        [actor.authUserId]
+      ),
+    ]);
+    const verifiedStudent = stRes.rows[0]?.verification_state === "verified";
+    const requirements = {
+      verifiedStudentRequired: true,
+      minAgeYears: 18,
+      legalDeclarationRequired: true,
+    };
+    if (courRes.rows.length === 0) {
+      return {
+        status: "not_applied" as CourierLifecycleStatus,
+        eligibleToApply: verifiedStudent && (actor.role === "student" || actor.role === "courier"),
+        requirements,
+        courier: null,
+      };
+    }
+    const formatted = this.formatCourierSelfRow(courRes.rows[0], has007);
+    return {
+      status: formatted.courierStatus,
+      eligibleToApply: verifiedStudent && formatted.courierStatus === "rejected",
+      requirements,
+      courier: formatted,
+    };
+  }
+
+  async getMyCourierProfile(actor: AuthActor) {
+    const state = await this.getMyCourierState(actor);
+    return state.courier;
+  }
+
+  async applyAsCourier(
+    actor: AuthActor,
+    input: {
+      dateOfBirth: string;
+      transportMode: "walk" | "bike";
+      currentZone: string;
+      legalEligibilityDeclared: true;
+      termsVersion: string;
+    }
+  ) {
+    if (actor.role !== "student" && actor.role !== "courier") {
+      throw new HttpError(403, "STUDENT_ROLE_REQUIRED", "Faqat talaba akkaunti kuryerlikka ariza topshira oladi.");
+    }
+    const ageYears = calculateAgeYears(input.dateOfBirth);
+    if (ageYears === null) {
+      throw new HttpError(400, "INVALID_DATE_OF_BIRTH", "Tug'ilgan sana noto'g'ri formatda.");
+    }
+    if (ageYears < 18) {
+      throw new HttpError(
+        400,
+        "UNDERAGE_APPLICANT",
+        "Kuryerlik uchun kamida 18 yoshga to'lgan bo'lishingiz kerak. Ovqat buyurtma qilish funksiyangiz faol qoladi."
+      );
+    }
+    try {
+      return await withTransaction(async (client) => {
+        if (!(await hasCourierEcosystemSchema(client))) {
+          throw new HttpError(503, "SCHEMA_MIGRATION_REQUIRED", "007 migration talab qilinadi.");
+        }
+        const userId = await this.ensureUserId(client, actor);
+        const stRes = await client.query<{ id: string; verification_state: string }>(
+          `SELECT id, verification_state::text FROM public.students WHERE user_id = $1 FOR UPDATE`,
+          [userId]
+        );
+        if (stRes.rows.length === 0 || stRes.rows[0].verification_state !== "verified") {
+          throw new HttpError(
+            403,
+            "STUDENT_NOT_VERIFIED",
+            "Kuryerlikka ariza topshirish uchun avval Student ID tasdiqlanishi kerak."
+          );
+        }
+        const studentId = stRes.rows[0].id;
+
+        const existingRes = await client.query<{ id: string; courier_status: string }>(
+          `SELECT id, courier_status::text FROM public.couriers WHERE user_id = $1 FOR UPDATE`,
+          [userId]
+        );
+        if (existingRes.rows.length > 0) {
+          const cur = existingRes.rows[0].courier_status;
+          if (cur === "approved") {
+            throw new HttpError(409, "ALREADY_APPROVED_COURIER", "Siz allaqachon tasdiqlangan kuryersiz.");
+          }
+          if (cur === "suspended") {
+            throw new HttpError(409, "COURIER_SUSPENDED", "Kuryerlik faoliyatingiz vaqtincha to'xtatilgan.");
+          }
+          if (cur === "pending") {
+            throw new HttpError(409, "APPLICATION_ALREADY_PENDING", "Arizangiz hozir ko'rib chiqilmoqda.");
+          }
+        }
+
+        const { rows } = await client.query(
+          `INSERT INTO public.couriers (
+             user_id, student_id, courier_status, is_online, transport_mode, current_zone,
+             date_of_birth, legal_eligibility_declared, terms_version, applied_at,
+             age_verified_at, reviewed_by_admin, reviewed_at, review_note
+           )
+           VALUES ($1, $2, 'pending'::public.courier_status, FALSE, $3, $4, $5::date, TRUE, $6, NOW(), NULL, NULL, NULL, NULL)
+           ON CONFLICT (user_id) DO UPDATE SET
+             student_id = EXCLUDED.student_id,
+             courier_status = 'pending'::public.courier_status,
+             is_online = FALSE,
+             transport_mode = EXCLUDED.transport_mode,
+             current_zone = EXCLUDED.current_zone,
+             date_of_birth = EXCLUDED.date_of_birth,
+             legal_eligibility_declared = TRUE,
+             terms_version = EXCLUDED.terms_version,
+             applied_at = NOW(),
+             age_verified_at = NULL,
+             reviewed_by_admin = NULL,
+             reviewed_at = NULL,
+             review_note = NULL,
+             updated_at = NOW()
+           RETURNING *`,
+          [userId, studentId, input.transportMode, input.currentZone.trim(), input.dateOfBirth, input.termsVersion]
+        );
+        const row = rows[0];
+        await insertAudit(client, {
+          actorUserId: userId,
+          entityType: "courier",
+          entityId: row.id as string,
+          action: "COURIER_APPLICATION_SUBMITTED",
+          payload: {
+            transportMode: input.transportMode,
+            currentZone: input.currentZone.trim(),
+            termsVersion: input.termsVersion,
+            isAdult: true,
+          },
+        });
+        return this.formatCourierSelfRow({ ...row, full_name: actor.fullName ?? "" }, true);
+      });
+    } catch (err) {
+      mapPgError(err);
+    }
+  }
+
+  async listCourierApplications(adminActor: AuthActor) {
+    if (adminActor.role !== "admin") {
+      throw new HttpError(403, "ADMIN_REQUIRED", "Faqat admin kuryer arizalarini ko'ra oladi.");
+    }
+    const pool = getDbPool();
+    if (!pool) throw new HttpError(503, "DB_UNAVAILABLE", "Database unavailable");
+    if (!(await hasCourierEcosystemSchema(pool))) {
+      throw new HttpError(503, "SCHEMA_MIGRATION_REQUIRED", "007 migration talab qilinadi.");
+    }
+    const { rows } = await pool.query(
+      `SELECT c.id, c.user_id, c.student_id, c.courier_status::text, c.is_online,
+              c.transport_mode, c.current_zone, c.date_of_birth, c.legal_eligibility_declared,
+              c.terms_version, c.applied_at, c.age_verified_at, c.reviewed_at, c.review_note,
+              c.courier_suspended_until, c.courier_suspension_reason, c.courier_unpaid_debt,
+              c.completed_deliveries, c.trust_tier, c.total_earnings_usd,
+              u.full_name, u.email, s.university_name, s.student_id_code, s.verification_state::text AS student_verification_state
+       FROM public.couriers c
+       JOIN public.users u ON u.id = c.user_id
+       JOIN public.students s ON s.id = c.student_id
+       ORDER BY c.applied_at DESC
+       LIMIT 200`
+    );
+    return rows.map((r) => {
+      const ageYears = calculateAgeYears(r.date_of_birth as string | Date | null);
+      return {
+        id: r.id as string,
+        userId: r.user_id as string,
+        studentId: r.student_id as string,
+        fullName: r.full_name as string,
+        email: r.email as string,
+        universityName: r.university_name as string,
+        studentIdCode: r.student_id_code as string,
+        studentVerificationState: r.student_verification_state as string,
+        courierStatus: r.courier_status as CourierLifecycleStatus,
+        isOnline: Boolean(r.is_online),
+        transportMode: r.transport_mode as string,
+        currentZone: r.current_zone as string,
+        ageYears,
+        isAdult: ageYears !== null ? ageYears >= 18 : false,
+        legalEligibilityDeclared: Boolean(r.legal_eligibility_declared),
+        termsVersion: (r.terms_version as string | null) ?? null,
+        ageVerified: Boolean(r.age_verified_at),
+        appliedAt: r.applied_at instanceof Date ? r.applied_at.toISOString() : null,
+        reviewedAt: r.reviewed_at instanceof Date ? r.reviewed_at.toISOString() : null,
+        reviewNote: (r.review_note as string | null) ?? null,
+        courierSuspendedUntil:
+          r.courier_suspended_until instanceof Date ? r.courier_suspended_until.toISOString() : null,
+        courierSuspensionReason: (r.courier_suspension_reason as string | null) ?? null,
+        courierUnpaidDebtUsd: Number(r.courier_unpaid_debt ?? 0),
+        completedDeliveries: Number(r.completed_deliveries ?? 0),
+        trustTier: Number(r.trust_tier ?? 1),
+        totalEarningsUsd: Number(r.total_earnings_usd ?? 0),
+      };
+    });
+  }
+
+  async reviewCourierApplication(
+    adminActor: AuthActor,
+    courierId: string,
+    input: { decision: "approved" | "rejected"; ageVerified?: boolean; note?: string }
+  ) {
+    if (adminActor.role !== "admin") {
+      throw new HttpError(403, "ADMIN_REQUIRED", "Faqat admin kuryer arizasini ko'rib chiqa oladi.");
+    }
+    try {
+      return await withTransaction(async (client) => {
+        if (!(await hasCourierEcosystemSchema(client))) {
+          throw new HttpError(503, "SCHEMA_MIGRATION_REQUIRED", "007 migration talab qilinadi.");
+        }
+        const adminUserId =
+          adminActor.userId && isUuid(adminActor.userId) ? adminActor.userId : null;
+        const found = await client.query<{
+          id: string;
+          user_id: string;
+          date_of_birth: string | Date | null;
+          legal_eligibility_declared: boolean;
+          student_verification_state: string;
+        }>(
+          `SELECT c.id, c.user_id, c.date_of_birth, c.legal_eligibility_declared,
+                  s.verification_state::text AS student_verification_state
+           FROM public.couriers c
+           JOIN public.students s ON s.id = c.student_id
+           WHERE c.id = $1
+           FOR UPDATE OF c`,
+          [courierId]
+        );
+        if (found.rows.length === 0) {
+          throw new HttpError(404, "COURIER_NOT_FOUND", "Kuryer arizasi topilmadi.");
+        }
+        const row = found.rows[0];
+
+        if (input.decision === "approved") {
+          if (row.student_verification_state !== "verified") {
+            throw new HttpError(409, "STUDENT_NOT_VERIFIED", "Talabalik maqomi tasdiqlanmagan.");
+          }
+          const age = calculateAgeYears(row.date_of_birth);
+          if (age === null || age < 18) {
+            throw new HttpError(409, "UNDERAGE_APPLICANT", "Kuryer 18 yoshga to'lmagan.");
+          }
+          if (!row.legal_eligibility_declared) {
+            throw new HttpError(409, "LEGAL_DECLARATION_REQUIRED", "Huquqiy rozilik berilmagan.");
+          }
+          if (input.ageVerified === false) {
+            throw new HttpError(400, "AGE_VERIFICATION_REQUIRED", "Tasdiqlash uchun yosh tekshiruvi majburiy.");
+          }
+          await client.query(
+            `UPDATE public.couriers
+             SET courier_status = 'approved'::public.courier_status,
+                 age_verified_at = NOW(),
+                 reviewed_by_admin = $2,
+                 reviewed_at = NOW(),
+                 review_note = $3,
+                 updated_at = NOW()
+             WHERE id = $1`,
+            [courierId, adminUserId, input.note?.trim() ?? null]
+          );
+        } else {
+          await client.query(
+            `UPDATE public.couriers
+             SET courier_status = 'rejected'::public.courier_status,
+                 is_online = FALSE,
+                 reviewed_by_admin = $2,
+                 reviewed_at = NOW(),
+                 review_note = $3,
+                 updated_at = NOW()
+             WHERE id = $1`,
+            [courierId, adminUserId, input.note?.trim() ?? null]
+          );
+        }
+
+        await insertAudit(client, {
+          actorUserId: adminUserId,
+          entityType: "courier",
+          entityId: courierId,
+          action: "COURIER_APPLICATION_REVIEWED",
+          payload: { decision: input.decision, note: input.note?.trim() ?? null },
+        });
+        return { id: courierId, courierStatus: input.decision, reviewNote: input.note?.trim() ?? null };
+      });
+    } catch (err) {
+      mapPgError(err);
+    }
+  }
+
+  async suspendCourier(
+    adminActor: AuthActor,
+    courierId: string,
+    input: { reason: string; days: number; debtUsd: number }
+  ) {
+    if (adminActor.role !== "admin") {
+      throw new HttpError(403, "ADMIN_REQUIRED", "Faqat admin kuryerni to'xtata oladi.");
+    }
+    try {
+      return await withTransaction(async (client) => {
+        if (!(await hasCourierEcosystemSchema(client))) {
+          throw new HttpError(503, "SCHEMA_MIGRATION_REQUIRED", "007 migration talab qilinadi.");
+        }
+        const adminUserId =
+          adminActor.userId && isUuid(adminActor.userId) ? adminActor.userId : null;
+        const found = await client.query<{ id: string }>(
+          `SELECT id FROM public.couriers WHERE id = $1 FOR UPDATE`,
+          [courierId]
+        );
+        if (found.rows.length === 0) {
+          throw new HttpError(404, "COURIER_NOT_FOUND", "Kuryer topilmadi.");
+        }
+        const safeDays = Math.max(1, Math.min(365, Math.floor(input.days)));
+        const safeDebt = Math.max(0, Math.min(1000, Number(input.debtUsd.toFixed(2))));
+        const { rows } = await client.query(
+          `UPDATE public.couriers
+           SET courier_status = 'suspended'::public.courier_status,
+               is_online = FALSE,
+               courier_suspended_until = NOW() + make_interval(days => $2),
+               courier_suspension_reason = $3,
+               courier_unpaid_debt = courier_unpaid_debt + $4,
+               reviewed_by_admin = $5,
+               reviewed_at = NOW(),
+               review_note = $3,
+               updated_at = NOW()
+           WHERE id = $1
+           RETURNING courier_suspended_until, courier_unpaid_debt`,
+          [courierId, safeDays, input.reason.trim(), safeDebt, adminUserId]
+        );
+        await insertAudit(client, {
+          actorUserId: adminUserId,
+          entityType: "courier",
+          entityId: courierId,
+          action: "COURIER_SUSPENDED",
+          payload: { reason: input.reason.trim(), days: safeDays, addedDebtUsd: safeDebt },
+        });
+        return {
+          id: courierId,
+          courierStatus: "suspended" as CourierLifecycleStatus,
+          isOnline: false,
+          courierSuspendedUntil: (rows[0].courier_suspended_until as Date).toISOString(),
+          courierUnpaidDebtUsd: Number(rows[0].courier_unpaid_debt),
+        };
+      });
+    } catch (err) {
+      mapPgError(err);
+    }
+  }
+
+  async reinstateCourier(
+    adminActor: AuthActor,
+    courierId: string,
+    input: { note?: string; clearDebt: boolean }
+  ) {
+    if (adminActor.role !== "admin") {
+      throw new HttpError(403, "ADMIN_REQUIRED", "Faqat admin kuryerni tiklay oladi.");
+    }
+    try {
+      return await withTransaction(async (client) => {
+        if (!(await hasCourierEcosystemSchema(client))) {
+          throw new HttpError(503, "SCHEMA_MIGRATION_REQUIRED", "007 migration talab qilinadi.");
+        }
+        const adminUserId =
+          adminActor.userId && isUuid(adminActor.userId) ? adminActor.userId : null;
+        const found = await client.query<{
+          id: string;
+          courier_unpaid_debt: string;
+          date_of_birth: string | Date | null;
+          age_verified_at: Date | null;
+          legal_eligibility_declared: boolean;
+          student_verification_state: string;
+        }>(
+          `SELECT c.id, c.courier_unpaid_debt, c.date_of_birth, c.age_verified_at,
+                  c.legal_eligibility_declared, s.verification_state::text AS student_verification_state
+           FROM public.couriers c
+           JOIN public.students s ON s.id = c.student_id
+           WHERE c.id = $1
+           FOR UPDATE OF c`,
+          [courierId]
+        );
+        if (found.rows.length === 0) {
+          throw new HttpError(404, "COURIER_NOT_FOUND", "Kuryer topilmadi.");
+        }
+        const r = found.rows[0];
+        if (!input.clearDebt && Number(r.courier_unpaid_debt) > 0) {
+          throw new HttpError(409, "UNPAID_COURIER_DEBT", "Tiklashdan oldin kuryer qarzi yopilishi kerak.");
+        }
+        const age = calculateAgeYears(r.date_of_birth);
+        if (
+          r.student_verification_state !== "verified" ||
+          age === null ||
+          age < 18 ||
+          !r.legal_eligibility_declared ||
+          !r.age_verified_at
+        ) {
+          throw new HttpError(409, "COURIER_NOT_ELIGIBLE", "Kuryer huquqiy yoki yosh talablariga javob bermaydi.");
+        }
+        await client.query(
+          `UPDATE public.couriers
+           SET courier_status = 'approved'::public.courier_status,
+               courier_suspended_until = NULL,
+               courier_suspension_reason = NULL,
+               courier_unpaid_debt = CASE WHEN $2 THEN 0 ELSE courier_unpaid_debt END,
+               reviewed_by_admin = $3,
+               reviewed_at = NOW(),
+               review_note = $4,
+               updated_at = NOW()
+           WHERE id = $1`,
+          [courierId, input.clearDebt, adminUserId, input.note?.trim() ?? null]
+        );
+        await insertAudit(client, {
+          actorUserId: adminUserId,
+          entityType: "courier",
+          entityId: courierId,
+          action: "COURIER_REINSTATED",
+          payload: { clearedDebt: input.clearDebt, note: input.note?.trim() ?? null },
+        });
+        return {
+          id: courierId,
+          courierStatus: "approved" as CourierLifecycleStatus,
+          courierSuspendedUntil: null,
+          courierUnpaidDebtUsd: input.clearDebt ? 0 : Number(r.courier_unpaid_debt),
+        };
+      });
+    } catch (err) {
+      mapPgError(err);
+    }
+  }
+
+  private async updateCourierOnlineInternal(
+    client: PoolClient,
+    actor: AuthActor,
+    userId: string,
+    c: Record<string, unknown>,
+    explicitOnline?: boolean
+  ) {
+    const has007 = await hasCourierEcosystemSchema(client);
+    if (actor.role !== "admin" && c.user_id !== userId) {
+      throw new HttpError(
+        403,
+        "FORBIDDEN_COURIER_OWNERSHIP",
+        "Siz boshqa kuryer profilini boshqara olmaysiz."
+      );
+    }
+    const nextOnline = explicitOnline !== undefined ? explicitOnline : !Boolean(c.is_online);
+    if (nextOnline) {
+      if (has007) {
+        if (String(c.courier_status) !== "approved") {
+          throw new HttpError(
+            403,
+            "COURIER_NOT_APPROVED",
+            `Kuryerlik holatingiz '${String(c.courier_status)}'. Online bo'lish uchun admin tasdig'i talab etiladi.`
+          );
+        }
+        if (!c.age_verified_at) {
+          throw new HttpError(403, "AGE_VERIFICATION_REQUIRED", "Yosh tekshiruvi yakunlanmagan.");
+        }
+        const access = isAccountUnlocked(
+          c.courier_suspended_until instanceof Date ? c.courier_suspended_until.toISOString() : null,
+          Number(c.courier_unpaid_debt ?? 0)
+        );
+        if (!access.unlocked) {
+          throw new HttpError(403, "COURIER_LOCKED", access.reason);
+        }
+      } else {
+        const access = isAccountUnlocked(
+          c.suspended_until instanceof Date ? c.suspended_until.toISOString() : null,
+          Number(c.unpaid_debt ?? 0)
+        );
+        if (!access.unlocked) {
+          throw new HttpError(403, "COURIER_LOCKED", access.reason);
+        }
+      }
+      if (!c.courier_agreement_accepted_at) {
+        throw new HttpError(409, "AGREEMENT_REQUIRED", "Avval kuryer kelishuvini tasdiqlang.");
+      }
+    }
+    const courierId = c.id as string;
+    await client.query(`UPDATE public.couriers SET is_online = $2 WHERE id = $1`, [
+      courierId,
+      nextOnline,
+    ]);
+    await insertAudit(client, {
+      actorUserId: userId,
+      entityType: "courier",
+      entityId: courierId,
+      action: nextOnline ? "COURIER_ONLINE" : "COURIER_OFFLINE",
+      payload: { isOnline: nextOnline },
+    });
+    return { id: courierId, isOnline: nextOnline };
+  }
+
+  async setMyCourierOnline(actor: AuthActor, explicitOnline?: boolean) {
     try {
       return await withTransaction(async (client) => {
         const userId = await this.ensureUserId(client, actor);
         const { rows } = await client.query(
-          `SELECT c.id, c.user_id, c.is_online, c.courier_agreement_accepted_at,
-                  u.suspended_until, u.unpaid_debt
+          `SELECT c.*, u.suspended_until, u.unpaid_debt
+           FROM public.couriers c
+           JOIN public.users u ON u.id = c.user_id
+           WHERE c.user_id = $1
+           FOR UPDATE OF c`,
+          [userId]
+        );
+        if (rows.length === 0) {
+          throw new HttpError(403, "COURIER_PROFILE_REQUIRED", "Avval kuryerlikka ariza topshiring.");
+        }
+        return this.updateCourierOnlineInternal(client, actor, userId, rows[0], explicitOnline);
+      });
+    } catch (err) {
+      mapPgError(err);
+    }
+  }
+
+  async toggleCourierOnline(actor: AuthActor, courierId: string, explicitOnline?: boolean) {
+    try {
+      return await withTransaction(async (client) => {
+        const userId = await this.ensureUserId(client, actor);
+        const { rows } = await client.query(
+          `SELECT c.*, u.suspended_until, u.unpaid_debt
            FROM public.couriers c
            JOIN public.users u ON u.id = c.user_id
            WHERE c.id = $1
@@ -1286,39 +2032,7 @@ export class PgMarketplaceRepository {
         if (rows.length === 0) {
           throw new HttpError(404, "COURIER_NOT_FOUND", "Kuryer profili topilmadi.");
         }
-        const c = rows[0];
-        if (actor.role !== "admin" && c.user_id !== userId) {
-          throw new HttpError(
-            403,
-            "FORBIDDEN_COURIER_OWNERSHIP",
-            "Siz boshqa kuryer profilini boshqara olmaysiz."
-          );
-        }
-        const nextOnline = !Boolean(c.is_online);
-        if (nextOnline) {
-          const access = isAccountUnlocked(
-            c.suspended_until ? (c.suspended_until as Date).toISOString() : null,
-            Number(c.unpaid_debt)
-          );
-          if (!access.unlocked) {
-            throw new HttpError(403, "COURIER_LOCKED", access.reason);
-          }
-          if (!c.courier_agreement_accepted_at) {
-            throw new HttpError(409, "AGREEMENT_REQUIRED", "Avval kuryer kelishuvini tasdiqlang.");
-          }
-        }
-        await client.query(`UPDATE public.couriers SET is_online = $2 WHERE id = $1`, [
-          courierId,
-          nextOnline,
-        ]);
-        await insertAudit(client, {
-          actorUserId: userId,
-          entityType: "courier",
-          entityId: courierId,
-          action: nextOnline ? "COURIER_ONLINE" : "COURIER_OFFLINE",
-          payload: { isOnline: nextOnline },
-        });
-        return { id: courierId, isOnline: nextOnline };
+        return this.updateCourierOnlineInternal(client, actor, userId, rows[0], explicitOnline);
       });
     } catch (err) {
       mapPgError(err);
@@ -1449,15 +2163,35 @@ export class PgMarketplaceRepository {
     try {
       return await withTransaction(async (client) => {
         const userId = await this.ensureUserId(client, actor);
-        const courRes = await client.query<{
-          id: string;
-          is_online: boolean;
-          courier_agreement_accepted_at: Date | null;
-          suspended_until: Date | null;
-          unpaid_debt: string;
-        }>(
-          `SELECT c.id, c.is_online, c.courier_agreement_accepted_at,
-                  u.suspended_until, u.unpaid_debt
+        const has007 = await hasCourierEcosystemSchema(client);
+
+        // Deadlock-safe global lock hierarchy: ALWAYS lock orders FIRST, then couriers.
+        const ordRes = await client.query(
+          `SELECT o.id, o.order_code, o.status, o.fulfillment_mode, o.courier_id,
+                  s.user_id AS student_user_id
+           FROM public.orders o
+           JOIN public.students s ON s.id = o.student_id
+           WHERE o.id = $1
+           FOR UPDATE OF o`,
+          [orderId]
+        );
+        if (ordRes.rows.length === 0) {
+          throw new HttpError(404, "ORDER_NOT_FOUND", "Buyurtma topilmadi.");
+        }
+        const ord = ordRes.rows[0];
+        if (ord.fulfillment_mode !== "student_delivery") {
+          throw new HttpError(409, "NOT_DELIVERY_ORDER", "Bu o'zi olib ketish buyurtmasi.");
+        }
+        if (ord.student_user_id === userId) {
+          throw new HttpError(
+            403,
+            "SELF_DELIVERY_FORBIDDEN",
+            "O'z buyurtmangizni o'zingiz yetkazib bera olmaysiz."
+          );
+        }
+
+        const courRes = await client.query(
+          `SELECT c.*, u.suspended_until, u.unpaid_debt
            FROM public.couriers c
            JOIN public.users u ON u.id = c.user_id
            WHERE c.user_id = $1
@@ -1468,32 +2202,43 @@ export class PgMarketplaceRepository {
           throw new HttpError(403, "COURIER_PROFILE_REQUIRED", "Sizda faol kuryer profili yo'q.");
         }
         const myCourier = courRes.rows[0];
-        const access = isAccountUnlocked(
-          myCourier.suspended_until ? myCourier.suspended_until.toISOString() : null,
-          Number(myCourier.unpaid_debt)
-        );
-        if (!access.unlocked) {
-          throw new HttpError(403, "COURIER_LOCKED", access.reason);
+
+        if (has007) {
+          if (String(myCourier.courier_status) !== "approved") {
+            throw new HttpError(
+              403,
+              "COURIER_NOT_APPROVED",
+              `Kuryerlik holatingiz '${String(myCourier.courier_status)}'. Buyurtma qabul qilish uchun tasdiqlanishingiz kerak.`
+            );
+          }
+          if (!myCourier.age_verified_at) {
+            throw new HttpError(403, "AGE_VERIFICATION_REQUIRED", "Yosh tekshiruvi yakunlanmagan.");
+          }
+          const access = isAccountUnlocked(
+            myCourier.courier_suspended_until instanceof Date
+              ? myCourier.courier_suspended_until.toISOString()
+              : null,
+            Number(myCourier.courier_unpaid_debt ?? 0)
+          );
+          if (!access.unlocked) {
+            throw new HttpError(403, "COURIER_LOCKED", access.reason);
+          }
+        } else {
+          const access = isAccountUnlocked(
+            myCourier.suspended_until instanceof Date ? myCourier.suspended_until.toISOString() : null,
+            Number(myCourier.unpaid_debt ?? 0)
+          );
+          if (!access.unlocked) {
+            throw new HttpError(403, "COURIER_LOCKED", access.reason);
+          }
+        }
+        if (!myCourier.is_online) {
+          throw new HttpError(409, "COURIER_OFFLINE", "Buyurtma qabul qilish uchun avval Online bo'ling.");
         }
         if (!myCourier.courier_agreement_accepted_at) {
           throw new HttpError(409, "AGREEMENT_REQUIRED", "Avval kuryer kelishuvini tasdiqlang.");
         }
 
-        // Row-level lock prevents two couriers from accepting the same order concurrently
-        const ordRes = await client.query(
-          `SELECT id, order_code, status, fulfillment_mode, courier_id
-           FROM public.orders
-           WHERE id = $1
-           FOR UPDATE`,
-          [orderId]
-        );
-        if (ordRes.rows.length === 0) {
-          throw new HttpError(404, "ORDER_NOT_FOUND", "Buyurtma topilmadi.");
-        }
-        const ord = ordRes.rows[0];
-        if (ord.fulfillment_mode !== "student_delivery") {
-          throw new HttpError(409, "NOT_DELIVERY_ORDER", "Bu o'zi olib ketish buyurtmasi.");
-        }
         if (ord.courier_id && ord.courier_id !== myCourier.id) {
           throw new HttpError(
             409,
@@ -1502,33 +2247,190 @@ export class PgMarketplaceRepository {
           );
         }
         if (ord.courier_id === myCourier.id && ord.status === "courier_assigned") {
-          return { id: ord.id as string, orderCode: ord.order_code as string, status: "courier_assigned", courierId: myCourier.id };
+          return {
+            id: ord.id as string,
+            orderCode: ord.order_code as string,
+            status: "courier_assigned",
+            courierId: myCourier.id as string,
+          };
         }
+
+        const activeRes = await client.query<{ cnt: string }>(
+          `SELECT COUNT(*)::text AS cnt
+           FROM public.orders
+           WHERE courier_id = $1
+             AND status::text IN ('courier_assigned', 'picked_up')`,
+          [myCourier.id]
+        );
+        const activeCount = Number(activeRes.rows[0]?.cnt ?? 0);
+        const maxBatch = Math.max(1, Number(myCourier.max_batch_size ?? 1));
+        if (activeCount >= maxBatch) {
+          throw new HttpError(
+            409,
+            "MAX_BATCH_SIZE_REACHED",
+            `Bir vaqtda eng ko'pi bilan ${maxBatch} ta aktiv yetkazma olishingiz mumkin.`
+          );
+        }
+
         assertValidOrderTransition(ord.status as string, "courier_assigned");
 
-        await client.query(
+        const upd = await client.query(
           `UPDATE public.orders
            SET courier_id = $2, status = 'courier_assigned'::public.order_status
-           WHERE id = $1`,
+           WHERE id = $1 AND courier_id IS NULL
+           RETURNING id`,
           [orderId, myCourier.id]
         );
+        if (upd.rows.length === 0) {
+          throw new HttpError(
+            409,
+            "COURIER_ALREADY_ASSIGNED",
+            "Bu buyurtmani boshqa kuryer allaqachon qabul qilgan."
+          );
+        }
         await insertAudit(client, {
           actorUserId: userId,
           entityType: "order",
           entityId: orderId,
           action: "COURIER_ORDER_ACCEPTED",
-          payload: { courierId: myCourier.id, orderCode: ord.order_code },
+          payload: { courierId: myCourier.id, orderCode: ord.order_code, activeAfterAccept: activeCount + 1 },
         });
         return {
           id: orderId,
           orderCode: ord.order_code as string,
           status: "courier_assigned",
-          courierId: myCourier.id,
+          courierId: myCourier.id as string,
         };
       });
     } catch (err) {
       mapPgError(err);
     }
+  }
+
+  async getCustomerOrders(actor: AuthActor) {
+    const pool = getDbPool();
+    if (!pool) throw new HttpError(503, "DB_UNAVAILABLE", "Database unavailable");
+    if (!actor.userId || !isUuid(actor.userId)) return [];
+    const { rows } = await pool.query(
+      `SELECT o.*, r.name AS restaurant_name, u.full_name AS student_name, s.dorm_room,
+              oi.food_batch_id, oi.quantity, oi.batch_title
+       FROM public.orders o
+       JOIN public.restaurants r ON r.id = o.restaurant_id
+       JOIN public.students s ON s.id = o.student_id
+       JOIN public.users u ON u.id = s.user_id
+       LEFT JOIN LATERAL (
+         SELECT oi.food_batch_id, oi.quantity, fb.title AS batch_title
+         FROM public.order_items oi
+         JOIN public.food_batches fb ON fb.id = oi.food_batch_id
+         WHERE oi.order_id = o.id
+         LIMIT 1
+       ) oi ON true
+       WHERE s.user_id = $1
+       ORDER BY o.created_at DESC
+       LIMIT 200`,
+      [actor.userId]
+    );
+    return rows.map((row) => {
+      const canShowPin = ["reserved", "confirmed", "batched_for_courier", "courier_assigned", "picked_up"].includes(
+        String(row.status)
+      );
+      const locked = Boolean(
+        row.pin_locked_until && new Date(row.pin_locked_until as Date).getTime() > Date.now()
+      );
+      return this.formatOrderRow(row, canShowPin && !locked ? String(row.delivery_pin) : "");
+    });
+  }
+
+  async getCourierAvailableDeliveries(actor: AuthActor) {
+    const pool = getDbPool();
+    if (!pool) throw new HttpError(503, "DB_UNAVAILABLE", "Database unavailable");
+    if (!actor.userId || !isUuid(actor.userId)) {
+      throw new HttpError(403, "COURIER_PROFILE_REQUIRED", "Kuryer profili topilmadi.");
+    }
+    const has007 = await hasCourierEcosystemSchema(pool);
+    const courRes = await pool.query(
+      `SELECT * FROM public.couriers WHERE user_id = $1 LIMIT 1`,
+      [actor.userId]
+    );
+    if (courRes.rows.length === 0) {
+      throw new HttpError(403, "COURIER_PROFILE_REQUIRED", "Kuryerlikka ariza topshirmagansiz.");
+    }
+    const mc = courRes.rows[0];
+    if (has007 && String(mc.courier_status) !== "approved") {
+      throw new HttpError(403, "COURIER_NOT_APPROVED", "Faqat tasdiqlangan kuryer ochiq yetkazmalarni ko'ra oladi.");
+    }
+    if (!mc.is_online) {
+      return { courierOnline: false, orders: [] as ReturnType<typeof this.formatOrderRow>[] };
+    }
+    const { rows } = await pool.query(
+      `SELECT o.*, r.name AS restaurant_name, oi.food_batch_id, oi.quantity, oi.batch_title
+       FROM public.orders o
+       JOIN public.restaurants r ON r.id = o.restaurant_id
+       JOIN public.students s ON s.id = o.student_id
+       LEFT JOIN LATERAL (
+         SELECT oi.food_batch_id, oi.quantity, fb.title AS batch_title
+         FROM public.order_items oi
+         JOIN public.food_batches fb ON fb.id = oi.food_batch_id
+         WHERE oi.order_id = o.id
+         LIMIT 1
+       ) oi ON true
+       WHERE o.courier_id IS NULL
+         AND o.fulfillment_mode = 'student_delivery'
+         AND o.status::text IN ('batched_for_courier', 'reserved', 'confirmed')
+         AND s.user_id <> $1
+       ORDER BY o.created_at DESC
+       LIMIT 100`,
+      [actor.userId]
+    );
+    return {
+      courierOnline: true,
+      orders: rows.map((row) =>
+        this.formatOrderRow(
+          { ...row, pickup_qr_code: "", student_name: "Verified Student", dorm_room: "" },
+          ""
+        )
+      ),
+    };
+  }
+
+  async getCourierAssignedDeliveries(actor: AuthActor) {
+    const pool = getDbPool();
+    if (!pool) throw new HttpError(503, "DB_UNAVAILABLE", "Database unavailable");
+    if (!actor.userId || !isUuid(actor.userId)) {
+      throw new HttpError(403, "COURIER_PROFILE_REQUIRED", "Kuryer profili topilmadi.");
+    }
+    const has007 = await hasCourierEcosystemSchema(pool);
+    const courRes = await pool.query(
+      `SELECT * FROM public.couriers WHERE user_id = $1 LIMIT 1`,
+      [actor.userId]
+    );
+    if (courRes.rows.length === 0) {
+      throw new HttpError(403, "COURIER_PROFILE_REQUIRED", "Kuryerlikka ariza topshirmagansiz.");
+    }
+    if (has007 && String(courRes.rows[0].courier_status) !== "approved") {
+      throw new HttpError(403, "COURIER_NOT_APPROVED", "Faqat tasdiqlangan kuryer biriktirilgan yetkazmalarni ko'ra oladi.");
+    }
+    const { rows } = await pool.query(
+      `SELECT o.*, r.name AS restaurant_name, u.full_name AS student_name, s.dorm_room,
+              oi.food_batch_id, oi.quantity, oi.batch_title
+       FROM public.orders o
+       JOIN public.restaurants r ON r.id = o.restaurant_id
+       JOIN public.students s ON s.id = o.student_id
+       JOIN public.users u ON u.id = s.user_id
+       JOIN public.couriers c ON c.id = o.courier_id
+       LEFT JOIN LATERAL (
+         SELECT oi.food_batch_id, oi.quantity, fb.title AS batch_title
+         FROM public.order_items oi
+         JOIN public.food_batches fb ON fb.id = oi.food_batch_id
+         WHERE oi.order_id = o.id
+         LIMIT 1
+       ) oi ON true
+       WHERE c.user_id = $1
+       ORDER BY o.created_at DESC
+       LIMIT 100`,
+      [actor.userId]
+    );
+    return rows.map((row) => this.formatOrderRow({ ...row, pickup_qr_code: "" }, ""));
   }
 
   // --------------------------------------------------------------------------
@@ -1789,7 +2691,7 @@ export class PgMarketplaceRepository {
           actor.role === "admin" ||
           (actor.role === "student" && ord.student_user_id === userId && nextStatus === "cancelled") ||
           (actor.role === "restaurant" && ord.restaurant_owner_id === userId && ["confirmed", "disputed"].includes(nextStatus)) ||
-          (actor.role === "courier" && ord.courier_user_id === userId && ["disputed"].includes(nextStatus));
+          ((actor.role === "courier" || actor.role === "student") && ord.courier_user_id === userId && ["disputed"].includes(nextStatus));
 
         if (!isAllowed) {
           throw new HttpError(403, "FORBIDDEN_ORDER_TRANSITION", "Ushbu holat o'zgarishi sizga ruxsat etilmagan.");
@@ -1933,12 +2835,14 @@ export class PgMarketplaceRepository {
         if (actor.role === "courier" && ord.courier_user_id !== userId) {
           throw new HttpError(403, "FORBIDDEN_COURIER_OWNERSHIP", "Bu buyurtma sizga biriktirilmagan.");
         }
-        if (
-          actor.role === "student" &&
-          ord.student_user_id !== userId &&
-          ord.courier_user_id !== userId
-        ) {
-          throw new HttpError(403, "FORBIDDEN_ORDER_ACCESS", "Boshqa foydalanuvchi buyurtmasi.");
+        if (actor.role === "student") {
+          const isAllowedStudentPickup =
+            ord.fulfillment_mode === "self_pickup"
+              ? ord.student_user_id === userId
+              : ord.courier_user_id === userId;
+          if (!isAllowedStudentPickup) {
+            throw new HttpError(403, "FORBIDDEN_ORDER_ACCESS", "Ushbu buyurtmani olib ketish sizga ruxsat etilmagan.");
+          }
         }
 
         assertValidOrderTransition(ord.status as string, "picked_up");
@@ -2135,6 +3039,7 @@ export class PgMarketplaceRepository {
     const isRestaurant = actor.authenticated && actor.isActive && actor.role === "restaurant";
     const isStudent = actor.authenticated && actor.isActive && actor.role === "student";
     const isCourier = actor.authenticated && actor.isActive && actor.role === "courier";
+    const has007 = await hasCourierEcosystemSchema(pool);
 
     const [restRes, batchRes, courRes] = await Promise.all([
       isAdmin
@@ -2168,11 +3073,35 @@ export class PgMarketplaceRepository {
              WHERE b.status IN ('active', 'sold_out') AND b.expires_at > NOW()
              ORDER BY b.created_at DESC`
           ),
-      pool.query(
-        `SELECT c.*, u.full_name, u.suspended_until, u.unpaid_debt
-         FROM public.couriers c
-         JOIN public.users u ON u.id = c.user_id`
-      ),
+      isAdmin
+        ? pool.query(
+            `SELECT c.*, u.full_name, u.suspended_until, u.unpaid_debt
+             FROM public.couriers c
+             JOIN public.users u ON u.id = c.user_id`
+          )
+        : has007
+        ? pool.query(
+            `SELECT c.id, c.user_id, c.is_online, c.transport_mode, c.current_zone,
+                    c.trust_tier, c.max_batch_size, c.completed_deliveries, c.rating_avg,
+                    c.courier_agreement_accepted_at, c.rolling_reserve_usd, c.total_earnings_usd,
+                    c.courier_status, c.legal_eligibility_declared, c.terms_version, c.applied_at,
+                    c.age_verified_at, c.reviewed_at, c.review_note,
+                    c.courier_suspended_until, c.courier_suspension_reason, c.courier_unpaid_debt,
+                    u.full_name, u.suspended_until, u.unpaid_debt
+             FROM public.couriers c
+             JOIN public.users u ON u.id = c.user_id
+             WHERE (c.courier_status = 'approved'::public.courier_status AND c.is_online = TRUE)
+                OR ($1::uuid IS NOT NULL AND c.user_id = $1::uuid)`,
+            [actor.userId ?? null]
+          )
+        : pool.query(
+            `SELECT c.*, u.full_name, u.suspended_until, u.unpaid_debt
+             FROM public.couriers c
+             JOIN public.users u ON u.id = c.user_id
+             WHERE c.is_online = TRUE
+                OR ($1::uuid IS NOT NULL AND c.user_id = $1::uuid)`,
+            [actor.userId ?? null]
+          ),
     ]);
 
     const restaurants = restRes.rows.map((r) => ({
@@ -2193,31 +3122,52 @@ export class PgMarketplaceRepository {
 
     const batches = batchRes.rows.map((b) => this.formatBatchRow(b));
 
-    const couriers = courRes.rows.map((c) => {
-      const isSelf = Boolean(actor.userId && c.user_id === actor.userId);
-      const showPrivate = isAdmin || isSelf;
-      return {
-        id: c.id as string,
-        name: c.full_name as string,
-        university: "",
-        studentIdCode: "",
-        dormName: (c.current_zone as string) ?? "Main Campus",
-        phone: "",
-        isOnline: Boolean(c.is_online),
-        transportMode: c.transport_mode as "walk" | "bike",
-        trustTier: Number(c.trust_tier ?? 1),
-        maxBatchSize: Number(c.max_batch_size ?? 1),
-        completedDeliveries: Number(c.completed_deliveries ?? 0),
-        ratingAvg: Number(c.rating_avg ?? 5),
-        agreementAcceptedAt: (c.courier_agreement_accepted_at as Date | null)?.toISOString() ?? null,
-        rollingReserveUsd: showPrivate ? Number(c.rolling_reserve_usd ?? 0) : 0,
-        totalEarningsUsd: showPrivate ? Number(c.total_earnings_usd ?? 0) : 0,
-        suspendedUntil: showPrivate && c.suspended_until ? (c.suspended_until as Date).toISOString() : null,
-        unpaidDebtUsd: showPrivate ? Number(c.unpaid_debt ?? 0) : 0,
-      };
-    });
+    let myCourier: ReturnType<typeof this.formatCourierSelfRow> | null = null;
+    const couriers = courRes.rows
+      .map((c) => {
+        const isSelf = Boolean(actor.userId && c.user_id === actor.userId);
+        if (isSelf) {
+          myCourier = this.formatCourierSelfRow(c, has007);
+        }
+        const showPrivate = isAdmin || isSelf;
+        const cStatus: CourierLifecycleStatus = has007
+          ? ((c.courier_status as CourierLifecycleStatus) || "pending")
+          : "approved";
+        // Hide other users' non-approved applications from non-admins
+        if (!isAdmin && !isSelf && (cStatus !== "approved" || !c.is_online)) {
+          return null;
+        }
+        const susp = has007 ? c.courier_suspended_until : c.suspended_until;
+        const debt = has007 ? c.courier_unpaid_debt : c.unpaid_debt;
+        return {
+          id: c.id as string,
+          name: showPrivate ? (c.full_name as string) : "Campus Runner",
+          university: "",
+          studentIdCode: "",
+          dormName: showPrivate ? ((c.current_zone as string) ?? "Main Campus") : "Campus",
+          phone: "",
+          courierStatus: cStatus,
+          isOnline: Boolean(c.is_online),
+          transportMode: c.transport_mode as "walk" | "bike",
+          trustTier: Number(c.trust_tier ?? 1),
+          maxBatchSize: Number(c.max_batch_size ?? 1),
+          completedDeliveries: showPrivate ? Number(c.completed_deliveries ?? 0) : 0,
+          ratingAvg: Number(c.rating_avg ?? 5),
+          agreementAcceptedAt: showPrivate
+            ? ((c.courier_agreement_accepted_at as Date | null)?.toISOString() ?? null)
+            : null,
+          rollingReserveUsd: showPrivate ? Number(c.rolling_reserve_usd ?? 0) : 0,
+          totalEarningsUsd: showPrivate ? Number(c.total_earnings_usd ?? 0) : 0,
+          suspendedUntil: showPrivate && susp instanceof Date ? susp.toISOString() : null,
+          unpaidDebtUsd: showPrivate ? Number(debt ?? 0) : 0,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
 
     let orders: ReturnType<typeof this.formatOrderRow>[] = [];
+    let customerOrders: ReturnType<typeof this.formatOrderRow>[] = [];
+    let courierAssignedOrders: ReturnType<typeof this.formatOrderRow>[] = [];
+    let availableDeliveryOrders: ReturnType<typeof this.formatOrderRow>[] = [];
     const orderItemLateral = `
       LEFT JOIN LATERAL (
         SELECT oi.food_batch_id, oi.quantity, fb.title AS batch_title
@@ -2256,53 +3206,19 @@ export class PgMarketplaceRepository {
       );
       orders = r.rows.map((row) => this.formatOrderRow(row, ""));
     } else if ((isStudent || isCourier) && actor.userId) {
-      const hasCourierProfile =
-        isCourier ||
-        (await pool.query(`SELECT 1 FROM public.couriers WHERE user_id = $1 LIMIT 1`, [actor.userId]))
-          .rows.length > 0;
-      const r = await pool.query(
-        `SELECT o.*, r.name AS restaurant_name, u.full_name AS student_name, s.dorm_room,
-                s.user_id AS student_user_id, c.user_id AS courier_user_id,
-                oi.food_batch_id, oi.quantity, oi.batch_title
-         FROM public.orders o
-         JOIN public.restaurants r ON r.id = o.restaurant_id
-         JOIN public.students s ON s.id = o.student_id
-         JOIN public.users u ON u.id = s.user_id
-         LEFT JOIN public.couriers c ON c.id = o.courier_id
-         ${orderItemLateral}
-         WHERE s.user_id = $1
-            OR c.user_id = $1
-            OR ($2::boolean AND o.courier_id IS NULL AND o.fulfillment_mode = 'student_delivery'
-                AND o.status IN ('batched_for_courier', 'reserved', 'confirmed'))
-         ORDER BY o.created_at DESC
-         LIMIT 200`,
-        [actor.userId, hasCourierProfile]
+      customerOrders = await this.getCustomerOrders(actor);
+      orders = customerOrders;
+      const selfCour = myCourier as ReturnType<typeof this.formatCourierSelfRow> | null;
+      const canSeeCourierPools = Boolean(
+        selfCour && (!has007 || selfCour.courierStatus === "approved")
       );
-      orders = r.rows.map((row) => {
-        const isOwner = row.student_user_id === actor.userId;
-        const isAssignedCourier = row.courier_user_id === actor.userId;
-        if (isOwner) {
-          const canShowPin = ["reserved", "confirmed", "batched_for_courier", "courier_assigned", "picked_up"].includes(
-            String(row.status)
-          );
-          const locked = Boolean(
-            row.pin_locked_until && new Date(row.pin_locked_until as Date).getTime() > Date.now()
-          );
-          return this.formatOrderRow(row, canShowPin && !locked ? String(row.delivery_pin) : "");
+      if (canSeeCourierPools && selfCour) {
+        courierAssignedOrders = await this.getCourierAssignedDeliveries(actor);
+        if (selfCour.isOnline) {
+          const avail = await this.getCourierAvailableDeliveries(actor);
+          availableDeliveryOrders = avail.orders;
         }
-        if (isAssignedCourier) {
-          return this.formatOrderRow({ ...row, pickup_qr_code: "" }, "");
-        }
-        return this.formatOrderRow(
-          {
-            ...row,
-            pickup_qr_code: "",
-            student_name: "Verified Student",
-            dorm_room: "",
-          },
-          ""
-        );
-      });
+      }
     }
 
     const [payments, studentApplications, auditLogs, disputesRes, voiceLogsRes] = isAdmin
@@ -2349,7 +3265,11 @@ export class PgMarketplaceRepository {
         : [],
       batches,
       couriers,
+      myCourier,
       orders,
+      customerOrders,
+      courierAssignedOrders,
+      availableDeliveryOrders,
       payments: payments
         ? payments.rows.map((p) => ({
             id: p.id as string,

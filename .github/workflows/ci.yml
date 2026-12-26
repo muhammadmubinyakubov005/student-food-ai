@@ -95,6 +95,7 @@ jobs:
       - run: npm run test:005-pg17
       - run: npm run test:006-pg17
       - run: npm run test:007-pg17
+      - run: npm run test:007-api-pg17
 
   web:
     name: Web Frontend (Lint, Typecheck, Build)

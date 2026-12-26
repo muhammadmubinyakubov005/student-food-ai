@@ -112,6 +112,38 @@ export const refundOrderSchema = z.object({
   amountUsd: z.coerce.number().positive().max(1000).optional(),
 });
 
+export const courierApplySchema = z.object({
+  dateOfBirth: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "dateOfBirth YYYY-MM-DD formatida bo'lishi kerak."),
+  transportMode: z.enum(["walk", "bike"]).default("walk"),
+  currentZone: z.string().trim().min(2).max(100).default("Main Campus"),
+  legalEligibilityDeclared: z.literal(true),
+  termsVersion: z.string().trim().min(1).max(32).default("v1"),
+});
+
+export const courierOnlineSchema = z.object({
+  isOnline: z.boolean().optional(),
+});
+
+export const adminCourierReviewSchema = z.object({
+  decision: z.enum(["approved", "rejected"]),
+  ageVerified: z.boolean().optional(),
+  note: z.string().trim().max(240).optional(),
+});
+
+export const adminCourierSuspendSchema = z.object({
+  reason: z.string().trim().min(2).max(240),
+  days: z.coerce.number().int().min(1).max(365).default(30),
+  debtUsd: z.coerce.number().min(0).max(1000).default(0),
+});
+
+export const adminCourierReinstateSchema = z.object({
+  note: z.string().trim().max(240).optional(),
+  clearDebt: z.boolean().default(false),
+});
+
 export function parseWithZod<S extends z.ZodTypeAny>(
   schema: S,
   input: unknown

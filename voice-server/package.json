@@ -18,6 +18,7 @@
     "test:005-pg17": "tsx --test tests/005-p0-security-hardening-pg17.test.ts",
     "test:006-pg17": "tsx --test tests/006-p1-production-architecture-pg17.test.ts",
     "test:007-pg17": "tsx --test tests/007-student-courier-ecosystem-pg17.test.ts",
+    "test:007-api-pg17": "tsx --test tests/007-courier-api-pg17.test.ts",
     "test:all": "tsx --test tests/*.test.ts",
     "start": "node dist/server.js"
   },
