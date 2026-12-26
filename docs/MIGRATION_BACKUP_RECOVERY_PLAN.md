@@ -75,10 +75,14 @@
   *Eslatma:* Agar buyurtma (`orders` / `order_items`) seed qatorlariga bog‘langan bo‘lsa, `ON DELETE RESTRICT` ularning tasodifan o‘chirib yuborilishini bloklaydi.
 
 ### 4. `004_realtime_and_auth.sql`
-- **Ta’siri:** Faqat `public.food_batches` jadvalini `supabase_realtime` publikatsiyasiga qo‘shadi va onboarding insert siyosatlarini yaratadi.
-- **Xavfsizlik:** `public.orders` **ataylab** `supabase_realtime` dan chiqarib tashlangan (`delivery_pin` WAL orqali tarqalmasligi uchun).
-- **Post-check:** `SELECT tablename FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public';` → `food_batches` bor, **`orders` yo‘q**.
-- **Recovery:** Agar eski bazada `public.orders` qo‘shilib qolgan bo‘lsa, `ALTER PUBLICATION supabase_realtime DROP TABLE public.orders;` (shuningdek `006` ichida ham himoya sifatida mavjud).
+- **Ta’siri:**
+  - `supabase_realtime` publikatsiyasini fail-closed tekshiradi (`FOR ALL TABLES` yoki begona jadval bo‘lsa to‘xtaydi) va faqat `public.food_batches` ni qo‘shadi.
+  - Eski `orders_student_insert` / `order_items_student_insert` siyosatlari olib tashlangan (mavjud bo‘lsa fail-closed rad etadi) — buyurtmalar faqat backend `service_role` orqali yaratiladi.
+  - `users_self_insert` va `students_self_insert` `DROP POLICY` siz, fail-closed `pg_policies` tekshiruvi bilan qattiqlashtirilgan (`admin` roli, `is_active`, `unpaid_debt`, `suspended_until`, `suspension_reason`, `trust_weight`, `verification_state='pending'`, `daily_order_limit<=2`, nol statistika majburiy).
+  - Supabase default `ALL`/`TRUNCATE`/`MAINTAIN` grantlarini bekor qilib, `anon` (faqat `restaurants`/`foods`/`food_batches` da `SELECT`) va `authenticated` uchun least-privilege `REVOKE`/`GRANT` o‘rnatadi.
+- **Xavfsizlik:** `public.orders` **ataylab** `supabase_realtime` dan chiqarib tashlangan (`delivery_pin` WAL orqali tarqalmasligi uchun). `SECURITY DEFINER` funksiyalar yo‘q.
+- **Post-check:** `SELECT tablename FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public';` → faqat `food_batches` (**`orders` yo‘q**), `anon` da `TRUNCATE`/`UPDATE`/`DELETE`/`INSERT` = `false`.
+- **Recovery:** `004_realtime_and_auth.sql` idempotent va fail-closed (`DROP` ishlatmaydi); agar oldingi muhitda `public.orders` qo‘shilib qolgan bo‘lsa, `ALTER PUBLICATION supabase_realtime DROP TABLE public.orders;` ni alohida ko‘rib chiqing.
 
 ### 5. `005_p0_security_hardening.sql`
 - **Ta’siri:**
