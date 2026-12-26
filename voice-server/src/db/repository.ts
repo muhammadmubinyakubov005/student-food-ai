@@ -2083,16 +2083,34 @@ export class PgMarketplaceRepository {
     try {
       return await withTransaction(async (client) => {
         const userId = await this.ensureUserId(client, actor);
+        const isAdmin = actor.role === "admin";
         const { rows } = await client.query(
-          `SELECT c.*, u.suspended_until, u.unpaid_debt
-           FROM public.couriers c
-           JOIN public.users u ON u.id = c.user_id
-           WHERE c.id = $1
-           FOR UPDATE OF c`,
-          [courierId]
+          isAdmin
+            ? `SELECT c.id, c.user_id, c.is_online, c.courier_agreement_accepted_at,
+                      c.courier_status, c.age_verified_at, c.courier_suspended_until, c.courier_unpaid_debt,
+                      u.suspended_until, u.unpaid_debt
+               FROM public.couriers c
+               JOIN public.users u ON u.id = c.user_id
+               WHERE c.id = $1
+               FOR UPDATE OF c`
+            : `SELECT c.id, c.user_id, c.is_online, c.courier_agreement_accepted_at,
+                      c.courier_status, c.age_verified_at, c.courier_suspended_until, c.courier_unpaid_debt,
+                      u.suspended_until, u.unpaid_debt
+               FROM public.couriers c
+               JOIN public.users u ON u.id = c.user_id
+               WHERE c.id = $1 AND c.user_id = $2
+               FOR UPDATE OF c`,
+          isAdmin ? [courierId] : [courierId, userId]
         );
         if (rows.length === 0) {
-          throw new HttpError(404, "COURIER_NOT_FOUND", "Kuryer profili topilmadi.");
+          if (isAdmin) {
+            throw new HttpError(404, "COURIER_NOT_FOUND", "Kuryer profili topilmadi.");
+          }
+          throw new HttpError(
+            403,
+            "FORBIDDEN_COURIER_OWNERSHIP",
+            "Siz ushbu kuryer profilini boshqara olmaysiz."
+          );
         }
         return this.updateCourierOnlineInternal(client, actor, userId, rows[0], explicitOnline);
       });
@@ -2101,46 +2119,107 @@ export class PgMarketplaceRepository {
     }
   }
 
-  async signCourierAgreement(actor: AuthActor, courierId: string) {
+  private async signCourierAgreementInternal(
+    client: PoolClient,
+    userId: string,
+    c: Record<string, unknown>,
+    has007: boolean
+  ) {
+    if (c.user_id !== userId) {
+      throw new HttpError(
+        403,
+        "FORBIDDEN_COURIER_OWNERSHIP",
+        "Faqat profil egasi kuryer kelishuvini imzolay oladi."
+      );
+    }
+    this.assertCourierEligibleForWork(c, has007);
+    const courierId = String(c.id);
+    const updated = await client.query(
+      `UPDATE public.couriers
+       SET courier_agreement_accepted_at = COALESCE(courier_agreement_accepted_at, NOW())
+       WHERE id = $1
+       RETURNING id, courier_agreement_accepted_at`,
+      [courierId]
+    );
+    await insertAudit(client, {
+      actorUserId: userId,
+      entityType: "courier",
+      entityId: courierId,
+      action: "COURIER_AGREEMENT_SIGNED",
+      payload: { agreementAcceptedAt: updated.rows[0].courier_agreement_accepted_at },
+    });
+    return {
+      id: courierId,
+      agreementAcceptedAt: (updated.rows[0].courier_agreement_accepted_at as Date).toISOString(),
+    };
+  }
+
+  async signMyCourierAgreement(actor: AuthActor) {
+    if (actor.role === "admin") {
+      throw new HttpError(403, "OWNER_ONLY_AGREEMENT", "Admin boshqa shaxs nomidan kelishuv imzolay olmaydi.");
+    }
     try {
       return await withTransaction(async (client) => {
         const userId = await this.ensureUserId(client, actor);
+        const has007 = await hasCourierEcosystemSchema(client);
         const { rows } = await client.query(
-          `SELECT id, user_id, courier_agreement_accepted_at
-           FROM public.couriers
-           WHERE id = $1
-           FOR UPDATE`,
-          [courierId]
+          has007
+            ? `SELECT c.id, c.user_id, c.courier_agreement_accepted_at,
+                      c.courier_status, c.age_verified_at,
+                      c.courier_suspended_until, c.courier_unpaid_debt
+               FROM public.couriers c
+               WHERE c.user_id = $1
+               FOR UPDATE OF c`
+            : `SELECT c.id, c.user_id, c.courier_agreement_accepted_at,
+                      u.suspended_until, u.unpaid_debt
+               FROM public.couriers c
+               JOIN public.users u ON u.id = c.user_id
+               WHERE c.user_id = $1
+               FOR UPDATE OF c`,
+          [userId]
         );
         if (rows.length === 0) {
-          throw new HttpError(404, "COURIER_NOT_FOUND", "Kuryer profili topilmadi.");
+          throw new HttpError(403, "COURIER_PROFILE_REQUIRED", "Kuryer profili topilmadi.");
         }
-        const c = rows[0];
-        if (actor.role !== "admin" && c.user_id !== userId) {
+        return this.signCourierAgreementInternal(client, userId, rows[0], has007);
+      });
+    } catch (err) {
+      mapPgError(err);
+    }
+  }
+
+  async signCourierAgreement(actor: AuthActor, courierId: string) {
+    if (actor.role === "admin") {
+      throw new HttpError(403, "OWNER_ONLY_AGREEMENT", "Admin boshqa shaxs nomidan kelishuv imzolay olmaydi.");
+    }
+    try {
+      return await withTransaction(async (client) => {
+        const userId = await this.ensureUserId(client, actor);
+        const has007 = await hasCourierEcosystemSchema(client);
+        const { rows } = await client.query(
+          has007
+            ? `SELECT c.id, c.user_id, c.courier_agreement_accepted_at,
+                      c.courier_status, c.age_verified_at,
+                      c.courier_suspended_until, c.courier_unpaid_debt
+               FROM public.couriers c
+               WHERE c.id = $1 AND c.user_id = $2
+               FOR UPDATE OF c`
+            : `SELECT c.id, c.user_id, c.courier_agreement_accepted_at,
+                      u.suspended_until, u.unpaid_debt
+               FROM public.couriers c
+               JOIN public.users u ON u.id = c.user_id
+               WHERE c.id = $1 AND c.user_id = $2
+               FOR UPDATE OF c`,
+          [courierId, userId]
+        );
+        if (rows.length === 0) {
           throw new HttpError(
             403,
             "FORBIDDEN_COURIER_OWNERSHIP",
-            "Siz boshqa kuryer nomidan kelishuvni tasdiqlay olmaysiz."
+            "Faqat o'z kuryer profilingiz uchun kelishuv imzolay olasiz."
           );
         }
-        const updated = await client.query(
-          `UPDATE public.couriers
-           SET courier_agreement_accepted_at = COALESCE(courier_agreement_accepted_at, NOW())
-           WHERE id = $1
-           RETURNING id, courier_agreement_accepted_at`,
-          [courierId]
-        );
-        await insertAudit(client, {
-          actorUserId: userId,
-          entityType: "courier",
-          entityId: courierId,
-          action: "COURIER_AGREEMENT_SIGNED",
-          payload: { agreementAcceptedAt: updated.rows[0].courier_agreement_accepted_at },
-        });
-        return {
-          id: courierId,
-          agreementAcceptedAt: (updated.rows[0].courier_agreement_accepted_at as Date).toISOString(),
-        };
+        return this.signCourierAgreementInternal(client, userId, rows[0], has007);
       });
     } catch (err) {
       mapPgError(err);

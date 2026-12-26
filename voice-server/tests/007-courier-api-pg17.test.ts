@@ -301,6 +301,8 @@ describe("007 Phase 2 — Student-Courier Backend API (PG 17.12)", { skip: !DB_U
     });
     assert.equal(ordPending.status, 201);
     assert.equal((await req(srv.url, "/api/couriers/me/online", { method: "POST", token: "tok-sa", body: JSON.stringify({ isOnline: true }) })).status, 403);
+    assert.equal((await req(srv.url, "/api/couriers/me/agreement", { method: "POST", token: "tok-sa" })).status, 403);
+    assert.equal((await req(srv.url, `/api/couriers/${courAId}/agreement`, { method: "POST", token: "tok-sa" })).status, 403);
     assert.equal((await req(srv.url, `/api/orders/${orderAId}/accept`, { method: "POST", token: "tok-sa" })).status, 403);
   });
 
@@ -387,8 +389,15 @@ describe("007 Phase 2 — Student-Courier Backend API (PG 17.12)", { skip: !DB_U
     // Cannot go online before signing agreement -> 409
     assert.equal((await req(srv.url, "/api/couriers/me/online", { method: "POST", token: "tok-sa", body: JSON.stringify({ isOnline: true }) })).status, 409);
 
-    // Sign agreement & go online for A & B
-    assert.equal((await req(srv.url, `/api/couriers/${courAId}/agreement`, { method: "POST", token: "tok-sa" })).status, 200);
+    // P1-4: Rejected courier cannot sign; admin cannot sign on behalf of courier; cross-user & nonexistent UUID both return 403 (no oracle)
+    assert.equal((await req(srv.url, "/api/couriers/me/agreement", { method: "POST", token: "tok-sc" })).status, 403);
+    assert.equal((await req(srv.url, `/api/couriers/${courAId}/agreement`, { method: "POST", token: "tok-admin" })).status, 403);
+    assert.equal((await req(srv.url, `/api/couriers/${courAId}/agreement`, { method: "POST", token: "tok-sb" })).status, 403);
+    assert.equal((await req(srv.url, `/api/couriers/00000000-0000-4000-8000-000000009999/agreement`, { method: "POST", token: "tok-sb" })).status, 403);
+    assert.equal((await req(srv.url, `/api/couriers/00000000-0000-4000-8000-000000009999/toggle`, { method: "POST", token: "tok-sb" })).status, 403);
+
+    // Sign agreement via /me/agreement (A) & /:id/agreement (B), then go online
+    assert.equal((await req(srv.url, "/api/couriers/me/agreement", { method: "POST", token: "tok-sa" })).status, 200);
     assert.equal((await req(srv.url, `/api/couriers/${courBId}/agreement`, { method: "POST", token: "tok-sb" })).status, 200);
     assert.equal((await req(srv.url, "/api/couriers/me/online", { method: "POST", token: "tok-sa", body: JSON.stringify({ isOnline: true }) })).status, 200);
     assert.equal((await req(srv.url, "/api/couriers/me/online", { method: "POST", token: "tok-sb", body: JSON.stringify({ isOnline: true }) })).status, 200);

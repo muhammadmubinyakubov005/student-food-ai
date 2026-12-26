@@ -555,8 +555,27 @@ export function createApiRouter(
   );
 
   router.post(
+    "/api/couriers/me/agreement",
+    requireRoles("courier", "student"),
+    async (req, res) => {
+      const actor = await resolveActorFromRequest(req);
+      try {
+        if (!isPgConfigured()) {
+          res.status(503).json({ error: "PostgreSQL required for courier agreement.", code: "DB_REQUIRED" });
+          return;
+        }
+        const courier = await pgRepo.signMyCourierAgreement(actor);
+        broadcastState();
+        res.json({ ...courier, state: await snapshotFor(actor) });
+      } catch (err) {
+        sendError(res, err, "Could not sign courier agreement");
+      }
+    }
+  );
+
+  router.post(
     "/api/couriers/:id/agreement",
-    requireRoles("courier", "student", "admin"),
+    requireRoles("courier", "student"),
     async (req, res) => {
       const actor = await resolveActorFromRequest(req);
       try {
