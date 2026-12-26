@@ -21,7 +21,7 @@ const COURIER_SAFE_COLS_PRE007 = `
 const COURIER_SAFE_COLS_007 = `
   ${COURIER_SAFE_COLS_PRE007},
   c.courier_status, c.legal_eligibility_declared, c.terms_version, c.applied_at,
-  c.age_verified_at, c.reviewed_at, c.review_note,
+  c.age_verified_at, c.reviewed_at,
   c.courier_suspended_until, c.courier_suspension_reason, c.courier_unpaid_debt
 `.trim();
 
@@ -1532,7 +1532,6 @@ export class PgMarketplaceRepository {
       ageVerified: has007 ? Boolean(c.age_verified_at) : true,
       isAdult: ageYears !== null ? ageYears >= 18 : null,
       reviewedAt: has007 && c.reviewed_at instanceof Date ? c.reviewed_at.toISOString() : null,
-      reviewNote: has007 ? ((c.review_note as string | null) ?? null) : null,
       courierSuspendedUntil: has007 ? suspUntil : null,
       courierSuspensionReason: has007 ? ((c.courier_suspension_reason as string | null) ?? null) : null,
       courierUnpaidDebtUsd: has007 ? debtUsd : 0,
