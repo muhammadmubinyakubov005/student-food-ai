@@ -858,10 +858,10 @@ export function createApiRouter(
     }
     if (requestedRole === "courier" && actor.role !== "admin") {
       const canActAsCourier = isPgConfigured()
-        ? (await pgRepo.getMyCourierState(actor)).status === "approved"
+        ? await pgRepo.canActorUseCourierVoice(actor)
         : actor.role === "courier";
       if (!canActAsCourier) {
-        res.status(403).json({ error: "Forbidden: approved courier profile required for courier voice tools." });
+        res.status(403).json({ error: "Forbidden: eligible approved courier profile required for courier voice tools." });
         return;
       }
     }

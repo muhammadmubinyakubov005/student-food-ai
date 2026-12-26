@@ -1954,6 +1954,72 @@ export class PgMarketplaceRepository {
     }
   }
 
+  private assertCourierEligibleForWork(
+    row: Record<string, unknown>,
+    has007: boolean
+  ): void {
+    if (has007) {
+      const status = String(row.courier_status ?? "");
+      if (status !== "approved") {
+        throw new HttpError(
+          403,
+          "COURIER_NOT_APPROVED",
+          `Kuryerlik holatingiz '${status || "not_applied"}'. Faqat tasdiqlangan kuryerlar ishlay oladi.`
+        );
+      }
+      if (!row.age_verified_at) {
+        throw new HttpError(403, "AGE_VERIFICATION_REQUIRED", "Yosh tekshiruvi yakunlanmagan.");
+      }
+      const susp = row.courier_suspended_until;
+      const suspIso =
+        susp instanceof Date ? susp.toISOString() : typeof susp === "string" ? susp : null;
+      const access = isAccountUnlocked(suspIso, Number(row.courier_unpaid_debt ?? 0));
+      if (!access.unlocked) {
+        throw new HttpError(403, "COURIER_LOCKED", access.reason);
+      }
+    } else {
+      const susp = row.suspended_until;
+      const suspIso =
+        susp instanceof Date ? susp.toISOString() : typeof susp === "string" ? susp : null;
+      const access = isAccountUnlocked(suspIso, Number(row.unpaid_debt ?? 0));
+      if (!access.unlocked) {
+        throw new HttpError(403, "COURIER_LOCKED", access.reason);
+      }
+    }
+  }
+
+  private isCourierEligibleForWork(row: Record<string, unknown>, has007: boolean): boolean {
+    try {
+      this.assertCourierEligibleForWork(row, has007);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async canActorUseCourierVoice(actor: AuthActor): Promise<boolean> {
+    if (actor.role === "admin") return true;
+    const pool = getDbPool();
+    if (!pool || !actor.authUserId || !isUuid(actor.authUserId)) return false;
+    const has007 = await hasCourierEcosystemSchema(pool);
+    const { rows } = await pool.query(
+      has007
+        ? `SELECT c.courier_status, c.age_verified_at, c.courier_suspended_until, c.courier_unpaid_debt
+           FROM public.couriers c
+           JOIN public.users u ON u.id = c.user_id
+           WHERE u.auth_user_id = $1
+           LIMIT 1`
+        : `SELECT c.id, u.suspended_until, u.unpaid_debt
+           FROM public.couriers c
+           JOIN public.users u ON u.id = c.user_id
+           WHERE u.auth_user_id = $1
+           LIMIT 1`,
+      [actor.authUserId]
+    );
+    if (rows.length === 0) return false;
+    return this.isCourierEligibleForWork(rows[0], has007);
+  }
+
   private async updateCourierOnlineInternal(
     client: PoolClient,
     actor: AuthActor,
@@ -1971,33 +2037,7 @@ export class PgMarketplaceRepository {
     }
     const nextOnline = explicitOnline !== undefined ? explicitOnline : !Boolean(c.is_online);
     if (nextOnline) {
-      if (has007) {
-        if (String(c.courier_status) !== "approved") {
-          throw new HttpError(
-            403,
-            "COURIER_NOT_APPROVED",
-            `Kuryerlik holatingiz '${String(c.courier_status)}'. Online bo'lish uchun admin tasdig'i talab etiladi.`
-          );
-        }
-        if (!c.age_verified_at) {
-          throw new HttpError(403, "AGE_VERIFICATION_REQUIRED", "Yosh tekshiruvi yakunlanmagan.");
-        }
-        const access = isAccountUnlocked(
-          c.courier_suspended_until instanceof Date ? c.courier_suspended_until.toISOString() : null,
-          Number(c.courier_unpaid_debt ?? 0)
-        );
-        if (!access.unlocked) {
-          throw new HttpError(403, "COURIER_LOCKED", access.reason);
-        }
-      } else {
-        const access = isAccountUnlocked(
-          c.suspended_until instanceof Date ? c.suspended_until.toISOString() : null,
-          Number(c.unpaid_debt ?? 0)
-        );
-        if (!access.unlocked) {
-          throw new HttpError(403, "COURIER_LOCKED", access.reason);
-        }
-      }
+      this.assertCourierEligibleForWork(c, has007);
       if (!c.courier_agreement_accepted_at) {
         throw new HttpError(409, "AGREEMENT_REQUIRED", "Avval kuryer kelishuvini tasdiqlang.");
       }
@@ -2224,36 +2264,7 @@ export class PgMarketplaceRepository {
           throw new HttpError(403, "COURIER_PROFILE_REQUIRED", "Sizda faol kuryer profili yo'q.");
         }
         const myCourier = courRes.rows[0];
-
-        if (has007) {
-          if (String(myCourier.courier_status) !== "approved") {
-            throw new HttpError(
-              403,
-              "COURIER_NOT_APPROVED",
-              `Kuryerlik holatingiz '${String(myCourier.courier_status)}'. Buyurtma qabul qilish uchun tasdiqlanishingiz kerak.`
-            );
-          }
-          if (!myCourier.age_verified_at) {
-            throw new HttpError(403, "AGE_VERIFICATION_REQUIRED", "Yosh tekshiruvi yakunlanmagan.");
-          }
-          const access = isAccountUnlocked(
-            myCourier.courier_suspended_until instanceof Date
-              ? myCourier.courier_suspended_until.toISOString()
-              : null,
-            Number(myCourier.courier_unpaid_debt ?? 0)
-          );
-          if (!access.unlocked) {
-            throw new HttpError(403, "COURIER_LOCKED", access.reason);
-          }
-        } else {
-          const access = isAccountUnlocked(
-            myCourier.suspended_until instanceof Date ? myCourier.suspended_until.toISOString() : null,
-            Number(myCourier.unpaid_debt ?? 0)
-          );
-          if (!access.unlocked) {
-            throw new HttpError(403, "COURIER_LOCKED", access.reason);
-          }
-        }
+        this.assertCourierEligibleForWork(myCourier, has007);
         if (!myCourier.is_online) {
           throw new HttpError(409, "COURIER_OFFLINE", "Buyurtma qabul qilish uchun avval Online bo'ling.");
         }
@@ -2371,16 +2382,24 @@ export class PgMarketplaceRepository {
     }
     const has007 = await hasCourierEcosystemSchema(pool);
     const courRes = await pool.query(
-      `SELECT * FROM public.couriers WHERE user_id = $1 LIMIT 1`,
+      has007
+        ? `SELECT c.id, c.is_online, c.courier_status, c.age_verified_at,
+                  c.courier_suspended_until, c.courier_unpaid_debt
+           FROM public.couriers c
+           WHERE c.user_id = $1
+           LIMIT 1`
+        : `SELECT c.id, c.is_online, u.suspended_until, u.unpaid_debt
+           FROM public.couriers c
+           JOIN public.users u ON u.id = c.user_id
+           WHERE c.user_id = $1
+           LIMIT 1`,
       [actor.userId]
     );
     if (courRes.rows.length === 0) {
       throw new HttpError(403, "COURIER_PROFILE_REQUIRED", "Kuryerlikka ariza topshirmagansiz.");
     }
     const mc = courRes.rows[0];
-    if (has007 && String(mc.courier_status) !== "approved") {
-      throw new HttpError(403, "COURIER_NOT_APPROVED", "Faqat tasdiqlangan kuryer ochiq yetkazmalarni ko'ra oladi.");
-    }
+    this.assertCourierEligibleForWork(mc, has007);
     if (!mc.is_online) {
       return { courierOnline: false, orders: [] as ReturnType<typeof this.formatOrderRow>[] };
     }
@@ -2423,15 +2442,23 @@ export class PgMarketplaceRepository {
     }
     const has007 = await hasCourierEcosystemSchema(pool);
     const courRes = await pool.query(
-      `SELECT * FROM public.couriers WHERE user_id = $1 LIMIT 1`,
+      has007
+        ? `SELECT c.id, c.courier_status, c.age_verified_at,
+                  c.courier_suspended_until, c.courier_unpaid_debt
+           FROM public.couriers c
+           WHERE c.user_id = $1
+           LIMIT 1`
+        : `SELECT c.id, u.suspended_until, u.unpaid_debt
+           FROM public.couriers c
+           JOIN public.users u ON u.id = c.user_id
+           WHERE c.user_id = $1
+           LIMIT 1`,
       [actor.userId]
     );
     if (courRes.rows.length === 0) {
       throw new HttpError(403, "COURIER_PROFILE_REQUIRED", "Kuryerlikka ariza topshirmagansiz.");
     }
-    if (has007 && String(courRes.rows[0].courier_status) !== "approved") {
-      throw new HttpError(403, "COURIER_NOT_APPROVED", "Faqat tasdiqlangan kuryer biriktirilgan yetkazmalarni ko'ra oladi.");
-    }
+    this.assertCourierEligibleForWork(courRes.rows[0], has007);
     const { rows } = await pool.query(
       `SELECT o.*, r.name AS restaurant_name, u.full_name AS student_name, s.dorm_room,
               oi.food_batch_id, oi.quantity, oi.batch_title
@@ -3145,10 +3172,12 @@ export class PgMarketplaceRepository {
     const batches = batchRes.rows.map((b) => this.formatBatchRow(b));
 
     let myCourier: ReturnType<typeof this.formatCourierSelfRow> | null = null;
+    let myCourierRaw: Record<string, unknown> | null = null;
     const couriers = courRes.rows
       .map((c) => {
         const isSelf = Boolean(actor.userId && c.user_id === actor.userId);
         if (isSelf) {
+          myCourierRaw = c;
           myCourier = this.formatCourierSelfRow(c, has007);
         }
         const showPrivate = isAdmin || isSelf;
@@ -3232,7 +3261,7 @@ export class PgMarketplaceRepository {
       orders = customerOrders;
       const selfCour = myCourier as ReturnType<typeof this.formatCourierSelfRow> | null;
       const canSeeCourierPools = Boolean(
-        selfCour && (!has007 || selfCour.courierStatus === "approved")
+        selfCour && myCourierRaw && this.isCourierEligibleForWork(myCourierRaw, has007)
       );
       if (canSeeCourierPools && selfCour) {
         courierAssignedOrders = await this.getCourierAssignedDeliveries(actor);
