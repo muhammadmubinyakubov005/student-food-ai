@@ -3218,6 +3218,14 @@ export class PgMarketplaceRepository {
           const avail = await this.getCourierAvailableDeliveries(actor);
           availableDeliveryOrders = avail.orders;
         }
+        // Preserve legacy pre-007 /api/state contract for dedicated role='courier' callers
+        if (!has007 && isCourier) {
+          const seen = new Set(customerOrders.map((o) => o.id));
+          orders = [
+            ...customerOrders,
+            ...courierAssignedOrders.filter((o) => !seen.has(o.id)),
+          ];
+        }
       }
     }
 
