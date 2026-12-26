@@ -620,6 +620,7 @@ CREATE TABLE IF NOT EXISTS public.idempotency_keys (
 
 ALTER TABLE public.idempotency_keys ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.idempotency_keys FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.idempotency_keys TO service_role;
 
 ALTER TABLE public.payments
     ADD COLUMN IF NOT EXISTS payout_batch_id     UUID REFERENCES public.payouts(id) ON DELETE SET NULL,

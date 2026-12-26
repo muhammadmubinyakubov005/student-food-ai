@@ -389,7 +389,8 @@ describe("006_p1_production_architecture.sql — PostgreSQL 17.12 Hardening Suit
       await assertRejected(cr, "sp_rowid", `UPDATE public.restaurants SET owner_user_id = $2 WHERE id = $1`, [IDS.restA, IDS.userRestB], null, /Forbidden: restaurant verification/i);
       await assertRejected(cr, "sp_rcomm", `UPDATE public.restaurants SET commission_rate = 0.01 WHERE id = $1`, [IDS.restA], null, /Forbidden: restaurant verification/i);
       await assertRejected(cr, "sp_rhold", `UPDATE public.restaurants SET payout_hold_hours = 0 WHERE id = $1`, [IDS.restA], null, /Forbidden: restaurant verification/i);
-      await assertRejected(cr, "sp_rstrk", `UPDATE public.restaurants SET strike_expires_at = NULL, red_strikes = 0 WHERE id = $1`, [IDS.restA], null, /Forbidden: restaurant verification/i);
+      await assertRejected(cr, "sp_rstrk", `UPDATE public.restaurants SET strike_expires_at = NOW() + interval '30 days' WHERE id = $1`, [IDS.restA], null, /Forbidden: restaurant verification/i);
+      await assertRejected(cr, "sp_rred",  `UPDATE public.restaurants SET red_strikes = 2 WHERE id = $1`, [IDS.restA], null, /Forbidden: restaurant verification/i);
       await assertRejected(cr, "sp_rcont", `UPDATE public.restaurants SET contract_accepted_at = NOW() WHERE id = $1`, [IDS.restA], null, /Forbidden: restaurant verification/i);
       await assertRejected(cr, "sp_rfrsh", `UPDATE public.restaurants SET verified_fresh = FALSE WHERE id = $1`, [IDS.restA], null, /Forbidden: restaurant verification/i);
 
