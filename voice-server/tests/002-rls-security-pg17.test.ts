@@ -222,13 +222,14 @@ describe("002_rls_security.sql — PostgreSQL 17.12 Pre-Approval Audit", { skip:
   });
 
   it("0. Static SQL audit & frontend service-role leak check", () => {
-    assert.doesNotMatch(MIG_002, /\bDROP\s+POLICY\b/i);
-    assert.doesNotMatch(MIG_002, /\bDROP\s+TABLE\b/i);
-    assert.doesNotMatch(MIG_002, /\bTRUNCATE\b/i);
-    assert.doesNotMatch(MIG_002, /^\s*(DELETE|UPDATE)\s+/im);
-    assert.doesNotMatch(MIG_002, /\bauth\.role\s*\(/i);
-    assert.match(MIG_002, /\bFROM\s+pg_policies\b/i);
-    const enableMatches = MIG_002.match(/ENABLE ROW LEVEL SECURITY/gi) ?? [];
+    const sqlNoComments = MIG_002.replace(/--.*$/gm, "");
+    assert.doesNotMatch(sqlNoComments, /\bDROP\s+POLICY\b/i);
+    assert.doesNotMatch(sqlNoComments, /\bDROP\s+TABLE\b/i);
+    assert.doesNotMatch(sqlNoComments, /\bTRUNCATE\b/i);
+    assert.doesNotMatch(sqlNoComments, /^\s*(DELETE|UPDATE)\s+/im);
+    assert.doesNotMatch(sqlNoComments, /\bauth\.role\s*\(/i);
+    assert.match(sqlNoComments, /\bFROM\s+pg_policies\b/i);
+    const enableMatches = sqlNoComments.match(/ENABLE ROW LEVEL SECURITY/gi) ?? [];
     assert.equal(enableMatches.length, 16);
 
     const webFiles = collectFilesRecursive(path.join(repoRoot, "web/src"));
