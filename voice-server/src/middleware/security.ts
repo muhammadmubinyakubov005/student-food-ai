@@ -37,7 +37,7 @@ function timingSafeEqualStr(a: string, b: string): boolean {
 }
 
 export function isAdminApiKeyValid(providedKey: string): boolean {
-  const expected = config.security.adminApiKey;
+  const expected = (process.env.ADMIN_API_KEY ?? config.security.adminApiKey).trim();
   const candidate = providedKey.trim();
   if (!expected || !candidate) return false;
   return timingSafeEqualStr(candidate, expected);
