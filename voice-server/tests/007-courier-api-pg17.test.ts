@@ -328,6 +328,15 @@ describe("007 Phase 2 — Student-Courier Backend API (PG 17.12)", { skip: !DB_U
     assert.equal(rej.status, 200);
     assert.equal(rej.body.courierStatus, "rejected");
 
+    // Rejected courier cannot be reviewed again (must re-apply to become pending) -> 409
+    const revRej = await req(srv.url, `/api/admin/couriers/${courCId}/review`, {
+      method: "POST",
+      token: "tok-admin",
+      body: JSON.stringify({ decision: "approved", ageVerified: true }),
+    });
+    assert.equal(revRej.status, 409);
+    assert.equal(revRej.body.code, "INVALID_COURIER_STATUS");
+
     const meC = await req(srv.url, "/api/auth/me", { token: "tok-sc" });
     assert.equal((meC.body.capabilities as Record<string, unknown>).courierStatus, "rejected");
     assert.equal((meC.body.capabilities as Record<string, unknown>).canOrder, true);
@@ -366,6 +375,14 @@ describe("007 Phase 2 — Student-Courier Backend API (PG 17.12)", { skip: !DB_U
       (await req(srv.url, `/api/admin/couriers/${courBId}/review`, { method: "POST", token: "tok-admin", body: JSON.stringify({ decision: "approved", ageVerified: true }) })).status,
       200
     );
+    // Already approved courier cannot be reviewed again -> 409
+    const revAppr = await req(srv.url, `/api/admin/couriers/${courAId}/review`, {
+      method: "POST",
+      token: "tok-admin",
+      body: JSON.stringify({ decision: "rejected", note: "too late" }),
+    });
+    assert.equal(revAppr.status, 409);
+    assert.equal(revAppr.body.code, "INVALID_COURIER_STATUS");
 
     // Cannot go online before signing agreement -> 409
     assert.equal((await req(srv.url, "/api/couriers/me/online", { method: "POST", token: "tok-sa", body: JSON.stringify({ isOnline: true }) })).status, 409);
@@ -393,6 +410,15 @@ describe("007 Phase 2 — Student-Courier Backend API (PG 17.12)", { skip: !DB_U
     // B can still place a delivery order as customer while suspended!
     const ob1 = await req(srv.url, "/api/orders", { method: "POST", token: "tok-sb", body: JSON.stringify({ batchId, quantity: 1, fulfillmentMode: "student_delivery", idempotencyKey: "api007-sb-1" }) });
     assert.equal(ob1.status, 201);
+
+    // Suspended courier CANNOT bypass /reinstate debt check via /review -> 409
+    const revSusp = await req(srv.url, `/api/admin/couriers/${courBId}/review`, {
+      method: "POST",
+      token: "tok-admin",
+      body: JSON.stringify({ decision: "approved", ageVerified: true }),
+    });
+    assert.equal(revSusp.status, 409);
+    assert.equal(revSusp.body.code, "INVALID_COURIER_STATUS");
 
     // Reinstate without clearing debt -> 409; with clearDebt=true -> 200
     assert.equal((await req(srv.url, `/api/admin/couriers/${courBId}/reinstate`, { method: "POST", token: "tok-admin", body: JSON.stringify({ clearDebt: false }) })).status, 409);

@@ -1723,11 +1723,16 @@ export class PgMarketplaceRepository {
         const found = await client.query<{
           id: string;
           user_id: string;
+          courier_status: string;
+          courier_unpaid_debt: string;
+          courier_suspended_until: Date | null;
           date_of_birth: string | Date | null;
           legal_eligibility_declared: boolean;
           student_verification_state: string;
         }>(
-          `SELECT c.id, c.user_id, c.date_of_birth, c.legal_eligibility_declared,
+          `SELECT c.id, c.user_id, c.courier_status::text AS courier_status,
+                  c.courier_unpaid_debt, c.courier_suspended_until,
+                  c.date_of_birth, c.legal_eligibility_declared,
                   s.verification_state::text AS student_verification_state
            FROM public.couriers c
            JOIN public.students s ON s.id = c.student_id
@@ -1739,8 +1744,25 @@ export class PgMarketplaceRepository {
           throw new HttpError(404, "COURIER_NOT_FOUND", "Kuryer arizasi topilmadi.");
         }
         const row = found.rows[0];
+        if (row.courier_status !== "pending") {
+          throw new HttpError(
+            409,
+            "INVALID_COURIER_STATUS",
+            `Faqat 'pending' holatidagi ariza ko'rib chiqilishi mumkin (joriy holat: ${row.courier_status}).`
+          );
+        }
 
         if (input.decision === "approved") {
+          if (
+            Number(row.courier_unpaid_debt ?? 0) > 0 ||
+            (row.courier_suspended_until && new Date(row.courier_suspended_until).getTime() > Date.now())
+          ) {
+            throw new HttpError(
+              409,
+              "COURIER_LOCK_ACTIVE",
+              "Qarz yoki blok holatidagi kuryerni review orqali tasdiqlab bo'lmaydi."
+            );
+          }
           if (row.student_verification_state !== "verified") {
             throw new HttpError(409, "STUDENT_NOT_VERIFIED", "Talabalik maqomi tasdiqlanmagan.");
           }
