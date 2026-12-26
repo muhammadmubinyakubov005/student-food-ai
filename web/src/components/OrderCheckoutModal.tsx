@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { CurrencyCode, formatMoney } from "@/lib/currency";
 import { Lang } from "@/lib/i18n";
+import { calculateOrderTotals } from "@/lib/pricing";
 import type { PricedFoodBatch } from "./StudentMarketplace";
 
 interface OrderCheckoutModalProps {
@@ -55,11 +56,12 @@ export function OrderCheckoutModal({
   if (!open || !batch) return null;
 
   const isUz = lang === "uz";
-  const ecoBonus = mode === "self_pickup" && ownContainer;
-  const subtotalUsd = batch.currentPrice;
-  const ecoDiscountUsd = ecoBonus ? Math.round(subtotalUsd * 0.05 * 100) / 100 : 0;
-  const deliveryFeeUsd = mode === "student_delivery" ? 0.45 : 0;
-  const totalUsd = Math.round((subtotalUsd - ecoDiscountUsd + deliveryFeeUsd) * 100) / 100;
+  const { ecoBonus, subtotalUsd, ecoDiscountUsd, deliveryFeeUsd, totalUsd } = calculateOrderTotals(
+    batch.currentPrice,
+    1,
+    mode,
+    ownContainer
+  );
 
   const handleCopyCard = () => {
     if (!PILOT_CARD_NUMBER || typeof navigator === "undefined" || !navigator.clipboard) return;

@@ -385,10 +385,75 @@ BEGIN
 END;
 $$;
 
-DROP TRIGGER IF EXISTS trg_audit_immutable_update ON public.audit_logs;
-CREATE TRIGGER trg_audit_immutable_update
-    BEFORE UPDATE OR DELETE ON public.audit_logs
-    FOR EACH ROW EXECUTE FUNCTION public.prevent_audit_log_mutation();
+DO $$
+DECLARE
+    v_match_count INTEGER;
+    v_table_name  TEXT;
+    v_func_name   TEXT;
+    v_tgtype      SMALLINT;
+    v_tgenabled   TEXT;
+    v_has_when    BOOLEAN;
+    v_tgattr_txt  TEXT;
+    v_trigger_def TEXT;
+BEGIN
+    SELECT COUNT(*)
+    INTO v_match_count
+    FROM pg_trigger t
+    WHERE NOT t.tgisinternal
+      AND t.tgname = 'trg_audit_immutable_update';
+
+    IF v_match_count = 0 THEN
+        CREATE TRIGGER trg_audit_immutable_update
+            BEFORE UPDATE OR DELETE ON public.audit_logs
+            FOR EACH ROW EXECUTE FUNCTION public.prevent_audit_log_mutation();
+    ELSIF v_match_count > 1 THEN
+        RAISE EXCEPTION
+            'Trigger definition conflict: found % triggers named trg_audit_immutable_update; refusing automatic modification',
+            v_match_count;
+    ELSE
+        SELECT
+            n.nspname || '.' || c.relname,
+            pn.nspname || '.' || p.proname,
+            t.tgtype,
+            t.tgenabled::text,
+            (t.tgqual IS NOT NULL),
+            COALESCE(NULLIF(btrim(t.tgattr::text), ''), ''),
+            pg_get_triggerdef(t.oid)
+        INTO
+            v_table_name,
+            v_func_name,
+            v_tgtype,
+            v_tgenabled,
+            v_has_when,
+            v_tgattr_txt,
+            v_trigger_def
+        FROM pg_trigger t
+        JOIN pg_class c ON c.oid = t.tgrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        JOIN pg_proc p ON p.oid = t.tgfoid
+        JOIN pg_namespace pn ON pn.oid = p.pronamespace
+        WHERE NOT t.tgisinternal
+          AND t.tgname = 'trg_audit_immutable_update';
+
+        -- Expected tgtype = 27: ROW (1) + BEFORE (2) + DELETE (8) + UPDATE (16)
+        IF v_table_name IS DISTINCT FROM 'public.audit_logs'
+           OR v_func_name IS DISTINCT FROM 'public.prevent_audit_log_mutation'
+           OR v_tgtype IS DISTINCT FROM 27::smallint
+           OR v_tgenabled = 'D'
+           OR v_has_when
+           OR v_tgattr_txt <> '' THEN
+            RAISE EXCEPTION
+                'Trigger definition mismatch for trg_audit_immutable_update (refusing automatic modification). Actual: table=%, function=%, tgtype=%, enabled=%, has_when=%, col_filter=%, def=% | Expected: table=public.audit_logs, function=public.prevent_audit_log_mutation, tgtype=27 (BEFORE UPDATE OR DELETE FOR EACH ROW), enabled<>D, no WHEN/column filter',
+                v_table_name,
+                v_func_name,
+                v_tgtype,
+                v_tgenabled,
+                v_has_when,
+                v_tgattr_txt,
+                v_trigger_def;
+        END IF;
+    END IF;
+END $$;
 
 -- ----------------------------------------------------------------------------
 -- PERFORMANCE INDEXES

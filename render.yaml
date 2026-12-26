@@ -13,6 +13,12 @@ services:
         value: 8080
       - key: PUBLIC_URL
         sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: WS_SIGNING_SECRET
+        sync: false
+      - key: ADMIN_API_KEY
+        sync: false
       - key: GEMINI_API_KEY
         sync: false
       - key: TWILIO_ACCOUNT_SID
@@ -21,7 +27,15 @@ services:
         sync: false
       - key: TWILIO_PHONE_NUMBER
         sync: false
+      - key: TWILIO_ENFORCE_SIGNATURE
+        sync: false
+      - key: PAYME_ENFORCE_AUTH
+        sync: false
+      - key: CLICK_ENFORCE_SIGNATURE
+        sync: false
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: DATABASE_URL
         sync: false

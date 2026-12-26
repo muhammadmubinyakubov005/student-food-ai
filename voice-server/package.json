@@ -6,7 +6,23 @@
   "main": "dist/server.js",
   "scripts": {
     "dev": "tsx watch src/server.ts",
+    "typecheck": "tsc --noEmit",
     "build": "tsc",
+    "test": "tsx --test tests/p0-security.test.ts tests/auth-hardening.test.ts tests/ws-ticket-ratelimit.test.ts",
+    "test:auth-hardening": "tsx --test tests/auth-hardening.test.ts",
+    "test:ws-ratelimit": "tsx --test tests/ws-ticket-ratelimit.test.ts",
+    "test:p1": "tsx --test tests/p1-database.test.ts",
+    "test:001-pg17": "tsx --test tests/001-core-schema-pg17.test.ts",
+    "test:002-pg17": "tsx --test tests/002-rls-security-pg17.test.ts",
+    "test:003-pg17": "tsx --test tests/003-seed-pilot-pg17.test.ts",
+    "test:anon-audit-pg17": "tsx --test tests/anon-write-audit-pg17.test.ts",
+    "test:004-pg17": "tsx --test tests/004-realtime-and-auth-pg17.test.ts",
+    "test:005-pg17": "tsx --test tests/005-p0-security-hardening-pg17.test.ts",
+    "test:006-pg17": "tsx --test tests/006-p1-production-architecture-pg17.test.ts",
+    "test:007-pg17": "tsx --test tests/007-student-courier-ecosystem-pg17.test.ts",
+    "test:007-api-pg17": "tsx --test tests/007-courier-api-pg17.test.ts",
+    "test:008-pg17": "tsx --test tests/008-courier-hardening-pg17.test.ts",
+    "test:all": "tsx --test tests/*.test.ts",
     "start": "node dist/server.js"
   },
   "dependencies": {
@@ -15,13 +31,16 @@
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
+    "pg": "^8.13.1",
     "twilio": "^5.4.5",
-    "ws": "^8.18.0"
+    "ws": "^8.18.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.0",
     "@types/node": "^22.10.2",
+    "@types/pg": "^8.11.10",
     "@types/ws": "^8.5.13",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2"

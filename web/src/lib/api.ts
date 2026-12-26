@@ -15,15 +15,20 @@ import {
 } from "./types";
 
 import { getSupabaseBrowser } from "./supabase";
+import {
+  buildDashboardWsUrl,
+  DashboardWsTicketResponse,
+  parseJsonApiResponse,
+} from "./dashboardWsClient";
+
+export type { DashboardWsTicketResponse };
 
 const VOICE_SERVER_URL = (
   process.env.NEXT_PUBLIC_VOICE_SERVER_URL ?? "http://localhost:8080"
 ).replace(/\/$/, "");
 
-let activeRoleHeader: string | null = null;
-
-export function setApiRoleContext(role: string | null): void {
-  activeRoleHeader = role ? role.trim().toLowerCase() : null;
+export function setApiRoleContext(_role: string | null): void {
+  // Deprecated no-op: role is always resolved server-side from Bearer JWT + public.users.role
 }
 
 function makeIdempotencyKey(prefix: string): string {
@@ -36,6 +41,7 @@ export interface RawRemoteBatch {
   restaurantName?: string;
   title: string;
   storageType: StorageType;
+  dietaryTags?: string[];
   allergens: string[];
   cookedAt: string;
   expiresAt: string;
@@ -115,6 +121,7 @@ export interface RemoteSnapshot {
 
 export interface ApiResult<T> {
   ok: boolean;
+  status?: number;
   data?: T;
   error?: string;
 }
@@ -158,7 +165,12 @@ export function mapRemoteBatches(raw: RawRemoteBatch[]): FoodBatch[] {
     restaurantName: b.restaurantName ?? "Campus Partner",
     title: b.title,
     storageType: b.storageType ?? "hot",
-    allergens: b.allergens?.length ? b.allergens : ["halal"],
+    dietaryTags: Array.isArray(b.dietaryTags)
+      ? b.dietaryTags
+      : (b.allergens ?? []).includes("halal")
+      ? ["halal"]
+      : [],
+    allergens: (b.allergens ?? []).filter((a) => a.toLowerCase() !== "halal"),
     cookedAt: formatClock(b.cookedAt),
     expiresAt: formatClock(b.expiresAt),
     minutesLeft: Math.max(0, b.minutesLeft ?? 60),
@@ -226,8 +238,20 @@ export function mapRemoteCourier(raw: RawRemoteCourier): CourierProfile {
   };
 }
 
-export function getDashboardWsUrl(): string {
-  return `${VOICE_SERVER_URL.replace(/^http/, "ws")}/ws/dashboard`;
+export function getVoiceServerUrl(): string {
+  return VOICE_SERVER_URL;
+}
+
+export function getDashboardWsUrl(ticket: string): string {
+  return buildDashboardWsUrl(VOICE_SERVER_URL, ticket);
+}
+
+export async function requestDashboardWsTicket(): Promise<
+  ApiResult<DashboardWsTicketResponse>
+> {
+  return fetchJson<DashboardWsTicketResponse>("/api/auth/ws-ticket", {
+    method: "POST",
+  });
 }
 
 async function fetchJson<T>(
@@ -239,9 +263,6 @@ async function fetchJson<T>(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const authHeaders: Record<string, string> = {};
-    if (activeRoleHeader) {
-      authHeaders["x-user-role"] = activeRoleHeader;
-    }
     const sb = getSupabaseBrowser();
     if (sb) {
       const { data } = await sb.auth.getSession();
@@ -259,15 +280,7 @@ async function fetchJson<T>(
         ...(options?.headers ?? {}),
       },
     });
-    const text = await resp.text();
-    const json = text ? (JSON.parse(text) as T & { error?: string }) : undefined;
-    if (!resp.ok) {
-      return {
-        ok: false,
-        error: json?.error ?? `HTTP ${resp.status}`,
-      };
-    }
-    return { ok: true, data: json };
+    return await parseJsonApiResponse<T>(resp);
   } catch (err) {
     return {
       ok: false,
@@ -276,6 +289,20 @@ async function fetchJson<T>(
   } finally {
     clearTimeout(timer);
   }
+}
+
+export interface AuthMeResponse {
+  authenticated: boolean;
+  authUserId: string;
+  userId: string | null;
+  email: string;
+  fullName: string;
+  role: "student" | "courier" | "restaurant" | "admin";
+  isActive: boolean;
+}
+
+export async function fetchAuthenticatedMe(): Promise<ApiResult<AuthMeResponse>> {
+  return fetchJson<AuthMeResponse>("/api/auth/me", { method: "GET" });
 }
 
 export async function fetchRemoteState(): Promise<RemoteSnapshot | null> {
@@ -291,6 +318,7 @@ export async function publishRemoteBatch(payload: {
   minPrice: number;
   minutesUntilClose: number;
   storageType: StorageType;
+  dietaryTags?: string[];
   allergens: string[];
   sourceChannel: "voice_ai" | "merchant_web";
 }): Promise<ApiResult<{ id: string; state?: RemoteSnapshot }>> {
@@ -310,10 +338,55 @@ export async function createRemoteOrder(payload: {
   sourceChannel?: "web" | "voice_ai";
   paymentMethod?: "card_p2p" | "payme" | "click" | "demo_escrow";
   paymentRef?: string;
+  idempotencyKey?: string;
 }): Promise<ApiResult<RawRemoteOrder & { state?: RemoteSnapshot }>> {
+  const idemKey = payload.idempotencyKey ?? makeIdempotencyKey("order");
   return fetchJson("/api/orders", {
     method: "POST",
+    headers: { "Idempotency-Key": idemKey },
+    body: JSON.stringify({ ...payload, idempotencyKey: idemKey }),
+  });
+}
+
+export interface MyStudentProfileResponse {
+  id: string;
+  userId: string;
+  fullName: string;
+  email: string;
+  universityName: string;
+  universityEmail: string;
+  studentIdCode: string;
+  dormName: string;
+  dormRoom: string;
+  verificationMethod: string;
+  status: "pending" | "verified" | "rejected";
+  verificationNote: string | null;
+}
+
+export async function fetchMyStudentProfile(): Promise<
+  ApiResult<{ student: MyStudentProfileResponse | null }>
+> {
+  return fetchJson("/api/students/me", { method: "GET" });
+}
+
+export async function submitStudentVerificationRequest(payload: {
+  universityName: string;
+  universityEmail?: string;
+  studentIdCode: string;
+  dormName?: string;
+  dormRoom?: string;
+}): Promise<ApiResult<{ student: MyStudentProfileResponse }>> {
+  return fetchJson("/api/students/verify-request", {
+    method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+export async function acceptRemoteCourierOrder(
+  orderId: string
+): Promise<ApiResult<{ id: string; orderCode: string; status: string; state?: RemoteSnapshot }>> {
+  return fetchJson(`/api/orders/${encodeURIComponent(orderId)}/accept`, {
+    method: "POST",
   });
 }
 
@@ -326,10 +399,12 @@ export async function cancelRemoteOrder(
 }
 
 export async function confirmRemotePickup(
-  orderId: string
+  orderId: string,
+  qrCode: string
 ): Promise<ApiResult<RawRemoteOrder & { state?: RemoteSnapshot }>> {
   return fetchJson(`/api/orders/${encodeURIComponent(orderId)}/pickup`, {
     method: "POST",
+    body: JSON.stringify({ qrCode }),
   });
 }
 

@@ -5,9 +5,11 @@ import {
   cancelRemoteOrder,
   confirmRemotePickup,
   createRemoteOrder,
+  fetchAuthenticatedMe,
+  fetchMyStudentProfile,
   fetchRemoteState,
   flagRemotePinIssue,
-  getDashboardWsUrl,
+  getVoiceServerUrl,
   mapRemoteBatches,
   mapRemoteCourier,
   mapRemoteOrders,
@@ -15,6 +17,7 @@ import {
   publishRemoteBatch,
   refundRemoteOrder,
   RemoteSnapshot,
+  requestDashboardWsTicket,
   resetRemoteCourierLock,
   resetRemoteDemo,
   resolveRemoteDispute,
@@ -24,6 +27,7 @@ import {
   signRemoteCourierAgreement,
   simulateRemoteCourierBreach,
   simulateVoiceTurn,
+  submitStudentVerificationRequest,
   testClickWebhook,
   testPaymeWebhook,
   toggleRemoteCourier,
@@ -34,6 +38,7 @@ import {
   verifyRemoteStudentApplication,
 } from "@/lib/api";
 import { CurrencyCode, DEFAULT_UZS_RATE, formatMoney } from "@/lib/currency";
+import { createDashboardWsController } from "@/lib/dashboardWsClient";
 import { Lang } from "@/lib/i18n";
 import {
   INITIAL_BATCHES,
@@ -122,17 +127,49 @@ function mapSupabaseUser(user: {
   email?: string;
   user_metadata?: Record<string, unknown>;
 }): AuthUserProfile {
-  const rawRole = String(user.user_metadata?.role ?? "student");
-  const role: RoleTab = VALID_ROLES.includes(rawRole as RoleTab)
-    ? (rawRole as RoleTab)
-    : "student";
+  // Never trust user_metadata.role for elevated privileges; default strictly to student
+  // until /api/auth/me or public.users confirms the authoritative DB role.
   return {
     id: user.id,
     email: user.email ?? "",
     fullName: String(user.user_metadata?.full_name ?? user.email ?? "User"),
-    role,
+    role: "student",
     source: "supabase",
   };
+}
+
+async function resolveAuthoritativeProfile(user: {
+  id: string;
+  email?: string;
+  user_metadata?: Record<string, unknown>;
+}): Promise<AuthUserProfile> {
+  const base = mapSupabaseUser(user);
+  const me = await fetchAuthenticatedMe();
+  if (me.ok && me.data && me.data.authenticated) {
+    const safeRole: RoleTab = VALID_ROLES.includes(me.data.role) ? me.data.role : "student";
+    return {
+      ...base,
+      email: me.data.email || base.email,
+      fullName: me.data.fullName || base.fullName,
+      role: safeRole,
+    };
+  }
+  const sb = getSupabaseBrowser();
+  if (sb) {
+    const { data } = await sb
+      .from("users")
+      .select("role, full_name")
+      .eq("auth_user_id", user.id)
+      .maybeSingle();
+    if (data && data.role && VALID_ROLES.includes(data.role as RoleTab)) {
+      return {
+        ...base,
+        fullName: String(data.full_name || base.fullName),
+        role: data.role as RoleTab,
+      };
+    }
+  }
+  return base;
 }
 
 export function useMarketplaceState() {
@@ -167,13 +204,7 @@ export function useMarketplaceState() {
 
   const [verifyOpen, setVerifyOpen] = useState<boolean>(false);
   const [pledgeOpen, setPledgeOpen] = useState<boolean>(false);
-  const [verifiedStudent, setVerifiedStudent] = useState<VerifiedStudentInfo | null>({
-    fullName: "Azizbek Tursunov",
-    university: "Toshkent Davlat Iqtisodiyot Universiteti (TSUE)",
-    universityEmail: "aziz@student.edu",
-    studentIdCode: "TSUE-2027-0412",
-    dormRoom: "3-yotoqxona, 308-xona",
-  });
+  const [verifiedStudent, setVerifiedStudent] = useState<VerifiedStudentInfo | null>(null);
 
   const [voiceRole, setVoiceRole] = useState<VoiceRole>("student");
   const [voiceInput, setVoiceInput] = useState<string>("");
@@ -270,21 +301,28 @@ export function useMarketplaceState() {
     };
   }, []);
 
-  // Keep API role context and default voice assistant role synced with authenticated user
+  // Keep API role context and student verification status synced with backend DB
   useEffect(() => {
     setApiRoleContext(authUser ? authUser.role : null);
-    if (authUser && authUser.role !== "admin") {
-      const nextVoiceRole: VoiceRole = authUser.role;
-      setVoiceRole(nextVoiceRole);
-      if (authUser.role === "student") {
-        setVerifiedStudent((prev) => ({
-          fullName: authUser.fullName,
-          university: prev?.university ?? "Toshkent Davlat Iqtisodiyot Universiteti (TSUE)",
-          universityEmail: authUser.email,
-          studentIdCode: prev?.studentIdCode ?? "TSUE-2026-001",
-          dormRoom: prev?.dormRoom ?? "3-yotoqxona, 308-xona",
-        }));
-      }
+    if (authUser && authUser.role === "student") {
+      setVoiceRole("student");
+      void fetchMyStudentProfile().then((res) => {
+        if (res.ok && res.data?.student) {
+          const st = res.data.student;
+          setVerifiedStudent({
+            fullName: st.fullName || authUser.fullName,
+            university: st.universityName,
+            universityEmail: st.universityEmail || authUser.email,
+            studentIdCode: st.studentIdCode,
+            dormRoom: st.dormRoom,
+            status: st.status,
+          });
+        }
+      });
+    } else if (authUser && authUser.role !== "admin") {
+      setVoiceRole(authUser.role);
+    } else if (!authUser) {
+      setVerifiedStudent(null);
     }
   }, [authUser, lang]);
 
@@ -306,10 +344,11 @@ export function useMarketplaceState() {
 
     void sb.auth
       .getSession()
-      .then(({ data }) => {
+      .then(async ({ data }) => {
         const user = data.session?.user;
         if (user) {
-          setAuthUser(mapSupabaseUser(user));
+          const profile = await resolveAuthoritativeProfile(user);
+          setAuthUser(profile);
         }
       })
       .catch(() => {
@@ -324,7 +363,7 @@ export function useMarketplaceState() {
     const { data: sub } = sb.auth.onAuthStateChange((_event, session) => {
       const user = session?.user;
       if (user) {
-        setAuthUser(mapSupabaseUser(user));
+        void resolveAuthoritativeProfile(user).then((profile) => setAuthUser(profile));
       } else {
         setAuthUser(null);
       }
@@ -369,12 +408,10 @@ export function useMarketplaceState() {
     }
   }, []);
 
+  const authUserId = authUser?.id ?? null;
+
   useEffect(() => {
     let active = true;
-    let ws: WebSocket | null = null;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let attempts = 0;
-    const maxAttempts = 6;
 
     void fetchRemoteState().then((snapshot) => {
       if (active && snapshot) applyRemoteSnapshot(snapshot);
@@ -385,53 +422,49 @@ export function useMarketplaceState() {
       void syncFromSupabase();
     });
 
-    const connectWs = () => {
-      if (!active || attempts >= maxAttempts) return;
-      attempts += 1;
-      try {
-        ws = new WebSocket(getDashboardWsUrl());
-        ws.onopen = () => {
-          if (!active) return;
-          attempts = 0;
-          setWsConnected(true);
-        };
-        ws.onclose = () => {
-          if (!active) return;
-          setWsConnected(false);
-          if (attempts < maxAttempts) {
-            reconnectTimer = setTimeout(connectWs, 5000);
-          }
-        };
-        ws.onerror = () => {
-          if (active) setWsConnected(false);
-        };
-        ws.onmessage = (event) => {
-          try {
-            const parsed = JSON.parse(String(event.data)) as {
-              type?: string;
-              data?: RemoteSnapshot;
-            };
-            if (parsed.type === "state_update" && parsed.data) {
-              applyRemoteSnapshot(parsed.data);
-            }
-          } catch {
-            // Ignore malformed ws message
-          }
-        };
-      } catch {
-        setWsConnected(false);
-      }
-    };
+    if (!authUserId) {
+      setWsConnected(false);
+      return () => {
+        active = false;
+        unsubscribeDb();
+      };
+    }
 
-    connectWs();
+    const wsController = createDashboardWsController({
+      voiceServerUrl: getVoiceServerUrl(),
+      requestTicket: requestDashboardWsTicket,
+      onStateUpdate: (data) => {
+        if (active && data) {
+          applyRemoteSnapshot(data as RemoteSnapshot);
+        }
+      },
+      onConnectionChange: (connected) => {
+        if (active) {
+          setWsConnected(connected);
+        }
+      },
+      onAuthRequired: () => {
+        if (!active) return;
+        setWsConnected(false);
+        const sb = getSupabaseBrowser();
+        if (sb) {
+          void sb.auth.getSession().then(({ data }) => {
+            if (active && !data.session) {
+              setAuthUser(null);
+            }
+          });
+        }
+      },
+    });
+
+    wsController.start();
 
     return () => {
       active = false;
       unsubscribeDb();
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      if (ws) ws.close();
+      wsController.stop();
     };
-  }, [applyRemoteSnapshot, syncFromSupabase]);
+  }, [applyRemoteSnapshot, syncFromSupabase, authUserId]);
 
   const verifiedRestaurantIds = useMemo(() => {
     return new Set(
@@ -491,6 +524,7 @@ export function useMarketplaceState() {
     minPrice: number;
     minutesLeft: number;
     storageType: StorageType;
+    dietaryTags?: string[];
     allergens: string[];
     sourceChannel: "voice_ai" | "merchant_web";
   }) => {
@@ -503,6 +537,7 @@ export function useMarketplaceState() {
       minPrice: payload.minPrice,
       minutesUntilClose: payload.minutesLeft,
       storageType: payload.storageType,
+      dietaryTags: payload.dietaryTags ?? [],
       allergens: payload.allergens,
       sourceChannel: payload.sourceChannel,
     });
@@ -518,34 +553,39 @@ export function useMarketplaceState() {
       return;
     }
 
-    const rest = restaurants.find((r) => r.id === payload.restaurantId) ?? restaurants[0];
-    const newBatch: FoodBatch = {
-      id: `batch-${Date.now()}`,
-      restaurantId: rest.id,
-      restaurantName: rest.name,
-      title: payload.title,
-      storageType: payload.storageType,
-      allergens: payload.allergens,
-      cookedAt: "20:20",
-      expiresAt: "23:10",
-      minutesLeft: payload.minutesLeft,
-      totalWindowMinutes: Math.max(payload.minutesLeft, 120),
-      originalPrice: payload.originalPrice,
-      minPrice: payload.minPrice,
-      initialQty: payload.quantity,
-      remainingQty: payload.quantity,
-      distanceKm: rest.distanceKm,
-      walkMinutes: rest.walkMinutes,
-      freshnessScore: rest.freshnessScore,
-      verifiedFresh: rest.verifiedFresh,
-      sourceChannel: payload.sourceChannel,
-      status: "active",
-    };
-    setBatches((prev) => [newBatch, ...prev]);
     showToast(
-      lang === "uz"
-        ? `${newBatch.initialQty}x ${newBatch.title} qo'shildi.`
-        : `Published ${newBatch.initialQty}x ${newBatch.title}.`
+      remote.error ??
+        (lang === "uz"
+          ? "Taomni serverga joylashtirib bo'lmadi."
+          : "Could not publish batch to server.")
+    );
+  };
+
+  const handleSubmitStudentVerification = async (info: VerifiedStudentInfo) => {
+    const res = await submitStudentVerificationRequest({
+      universityName: info.university,
+      universityEmail: info.universityEmail || undefined,
+      studentIdCode: info.studentIdCode,
+      dormRoom: info.dormRoom || undefined,
+    });
+    if (res.ok && res.data?.student) {
+      setVerifiedStudent({
+        ...info,
+        studentIdCode: res.data.student.studentIdCode,
+        status: res.data.student.status,
+      });
+      showToast(
+        lang === "uz"
+          ? "So'rovingiz qabul qilindi! Admin tekshiruvidan so'ng buyurtma berish ochiladi."
+          : "Verification request submitted! Ordering unlocks after admin approval."
+      );
+      return;
+    }
+    showToast(
+      res.error ??
+        (lang === "uz"
+          ? "Talaba ID yuborishda xatolik yuz berdi."
+          : "Could not submit verification request.")
     );
   };
 
@@ -587,63 +627,15 @@ export function useMarketplaceState() {
       return;
     }
 
-    const ecoDiscount =
-      mode === "self_pickup" && ownContainer ? Number((target.currentPrice * 0.05).toFixed(2)) : 0;
-    const deliveryFee = mode === "student_delivery" ? 0.45 : 0;
-    const pin = String(1000 + Math.floor(Math.random() * 9000));
-    const code = `SF-${100 + orders.length + 1}`;
-    const createdMs = Date.now();
-
-    setBatches((prev) =>
-      prev.map((b) =>
-        b.id === batchId
-          ? {
-              ...b,
-              remainingQty: b.remainingQty - 1,
-              status: b.remainingQty - 1 === 0 ? "sold_out" : "active",
-            }
-          : b
-      )
-    );
-
-    const newOrder: OrderItem = {
-      id: `ord-${createdMs}`,
-      orderCode: code,
-      batchId: target.id,
-      batchTitle: target.title,
-      restaurantName: target.restaurantName,
-      studentName: verifiedStudent.fullName,
-      studentDorm: verifiedStudent.dormRoom,
-      quantity: 1,
-      fulfillmentMode: mode,
-      bringOwnContainer: mode === "self_pickup" && ownContainer,
-      unitPriceUsd: target.currentPrice,
-      ecoDiscountUsd: ecoDiscount,
-      deliveryFeeUsd: deliveryFee,
-      totalPaidUsd: Number((target.currentPrice - ecoDiscount + deliveryFee).toFixed(2)),
-      pickupQrCode: `QR-${code}`,
-      deliveryPin: pin,
-      courierName: mode === "student_delivery" && courier.isOnline ? courier.name : null,
-      status:
-        mode === "student_delivery"
-          ? courier.isOnline
-            ? "courier_assigned"
-            : "batched_for_courier"
-          : "reserved",
-      escrowStatus: "held",
-      pinIssueFlagged: false,
-      paymentMethod,
-      paymentRef: paymentRef ?? null,
-      createdAt: new Date(createdMs).toISOString(),
-      cancelDeadlineAt: new Date(createdMs + 3 * 60_000).toISOString(),
-      cancelledAt: null,
-    };
-
-    setOrders((prev) => [newOrder, ...prev]);
+    // Never fabricate a fake local order or fake PIN when the backend rejects or fails
+    if (remote.error && /student|tasdiq|verif/i.test(remote.error)) {
+      setVerifyOpen(true);
+    }
     showToast(
-      lang === "uz"
-        ? `Buyurtma ${code} band qilindi! Maxfiy PIN: ${pin} (3 daqiqa ichida bekor qilish mumkin)`
-        : `Order ${code} confirmed! Delivery PIN: ${pin} (3-min cancel window)`
+      remote.error ??
+        (lang === "uz"
+          ? "Buyurtmani serverda yaratib bo'lmadi. Qayta urinib ko'ring."
+          : "Could not create order on server. Please try again.")
     );
   };
 
@@ -716,11 +708,22 @@ export function useMarketplaceState() {
     );
   };
 
-  const handlePickupQr = async (orderId: string) => {
-    const remote = await confirmRemotePickup(orderId);
+  const handlePickupQr = async (orderId: string, qrCode: string) => {
+    const cleanQr = qrCode.trim();
+    if (!cleanQr) {
+      showToast(lang === "uz" ? "Avval Pickup QR kodini kiriting." : "Please enter the Pickup QR code first.");
+      return;
+    }
+    const remote = await confirmRemotePickup(orderId, cleanQr);
     if (remote.ok && remote.data?.state) {
       applyRemoteSnapshot(remote.data.state);
       showToast(lang === "uz" ? "1-tasdiq bajarildi: QR skanerlandi." : "Handshake #1 complete: Pickup QR verified.");
+      return;
+    }
+    if (!remote.ok && (wsConnected || dbConnected || remote.error)) {
+      showToast(
+        remote.error ?? (lang === "uz" ? "Pickup QR kodi noto'g'ri." : "Invalid Pickup QR code.")
+      );
       return;
     }
     setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status: "picked_up" } : o)));
@@ -1211,6 +1214,7 @@ export function useMarketplaceState() {
     setTranscript,
     clearVoiceChat,
     handleSignOut,
+    handleSubmitStudentVerification,
     addBatch,
     handleReserve,
     handleCancelOrder,

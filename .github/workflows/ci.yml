@@ -1,0 +1,139 @@
+name: CI Security & Build Checks
+
+on:
+  push:
+    branches:
+      - main
+      - "security/**"
+      - "feature/**"
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  voice-server:
+    name: Voice Server (Typecheck, Build, P0 Security Tests)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: voice-server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+
+  p1-postgres-integration:
+    name: P1 PostgreSQL 16 Integration Tests (15 Scenarios)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: voice-server
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres_ci_password
+          POSTGRES_DB: student_food_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres_ci_password@127.0.0.1:5432/student_food_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install
+      - run: npm run typecheck
+      - run: npm run test:p1
+
+  pg17-001-trigger-test:
+    name: PostgreSQL 17 — 001–008 & Anon Privilege Verification
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: voice-server
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres_ci_password
+          POSTGRES_DB: student_food_pg17_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres_ci_password@127.0.0.1:5432/student_food_pg17_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install
+      - run: npm run typecheck
+      - run: npm run test:001-pg17
+      - run: npm run test:002-pg17
+      - run: npm run test:003-pg17
+      - run: npm run test:anon-audit-pg17
+      - run: npm run test:004-pg17
+      - run: npm run test:005-pg17
+      - run: npm run test:006-pg17
+      - run: npm run test:007-pg17
+      - run: npm run test:007-api-pg17
+      - run: npm run test:008-pg17
+
+  web:
+    name: Web Frontend (Lint, Typecheck, Build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    env:
+      NEXT_PUBLIC_VOICE_SERVER_URL: https://student-food-ai-voice-server.onrender.com
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install
+      - run: npm run lint
+      - run: npx tsc --noEmit
+      - run: npm run test:ws
+      - run: npm run build
+
+  dependency-audit:
+    name: Dependency Security Audit (npm audit --json)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Audit voice-server dependencies
+        working-directory: voice-server
+        run: |
+          npm install --package-lock-only
+          npm audit --json > audit-voice.json || true
+          node -e "const r=require('./audit-voice.json'); const m=r.metadata?.vulnerabilities||{}; console.log('voice-server vulnerabilities:', JSON.stringify(m)); for (const [k,v] of Object.entries(r.vulnerabilities||{})) { if (['high','critical'].includes(v.severity)) console.log('HIGH/CRIT:', k, v.severity, v.range, v.fixAvailable); }"
+      - name: Audit web dependencies
+        working-directory: web
+        run: |
+          npm install --package-lock-only
+          npm audit --json > audit-web.json || true
+          node -e "const r=require('./audit-web.json'); const m=r.metadata?.vulnerabilities||{}; console.log('web vulnerabilities:', JSON.stringify(m)); for (const [k,v] of Object.entries(r.vulnerabilities||{})) { if (['high','critical'].includes(v.severity)) console.log('HIGH/CRIT:', k, v.severity, v.range, v.fixAvailable); }"
