@@ -5,22 +5,65 @@
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
--- 1. USERS: Prevent self-privilege escalation (role, debt, suspension, trust)
+-- 1. USERS: Preserve hardened 004 onboarding policy & fail-closed column guard
 -- ----------------------------------------------------------------------------
-DROP POLICY IF EXISTS "users_self_insert" ON public.users;
-CREATE POLICY "users_self_insert"
-    ON public.users FOR INSERT
-    TO authenticated
-    WITH CHECK (
-        auth_user_id = (SELECT auth.uid())
-        AND role IN ('student', 'restaurant', 'courier')
-        AND is_active = TRUE
-        AND unpaid_debt = 0
-        AND suspended_until IS NULL
-    );
+DO $$
+DECLARE
+    v_actual_cmd   TEXT;
+    v_actual_roles TEXT[];
+    v_actual_qual  TEXT;
+    v_actual_check TEXT;
+BEGIN
+    SELECT
+        p.cmd,
+        ARRAY(SELECT unnest(p.roles::text[]) ORDER BY 1),
+        p.qual,
+        p.with_check
+    INTO
+        v_actual_cmd,
+        v_actual_roles,
+        v_actual_qual,
+        v_actual_check
+    FROM pg_policies p
+    WHERE p.schemaname = 'public'
+      AND p.tablename = 'users'
+      AND p.policyname = 'users_self_insert';
+
+    IF NOT FOUND THEN
+        CREATE POLICY "users_self_insert"
+            ON public.users FOR INSERT
+            TO authenticated
+            WITH CHECK (
+                auth_user_id = (SELECT auth.uid())
+                AND role IN ('student', 'restaurant', 'courier')
+                AND is_active = TRUE
+                AND unpaid_debt = 0
+                AND suspended_until IS NULL
+                AND suspension_reason IS NULL
+                AND trust_weight = 1.00
+            );
+    ELSIF v_actual_cmd IS DISTINCT FROM 'INSERT'
+       OR v_actual_roles IS DISTINCT FROM ARRAY['authenticated']::text[]
+       OR v_actual_qual IS NOT NULL
+       OR v_actual_check IS NULL
+       OR v_actual_check ILIKE '%admin%'
+       OR v_actual_check NOT ILIKE '%auth.uid%'
+       OR v_actual_check NOT ILIKE '%student%'
+       OR v_actual_check NOT ILIKE '%restaurant%'
+       OR v_actual_check NOT ILIKE '%courier%'
+       OR v_actual_check NOT ILIKE '%is_active%'
+       OR v_actual_check NOT ILIKE '%unpaid_debt%'
+       OR v_actual_check NOT ILIKE '%suspended_until%'
+       OR v_actual_check NOT ILIKE '%suspension_reason%'
+       OR v_actual_check NOT ILIKE '%trust_weight%' THEN
+        RAISE EXCEPTION
+            'Policy definition mismatch for public.users.users_self_insert (refusing automatic modification). Actual: cmd=%, roles=%, with_check=%',
+            v_actual_cmd, v_actual_roles, v_actual_check;
+    END IF;
+END $$;
 
 -- Fail-closed trigger: even when auth.uid() is NULL, only trusted DB/server
--- roles may change privileged columns on public.users.
+-- roles may change privileged or immutable identity columns on public.users.
 CREATE OR REPLACE FUNCTION public.protect_user_privileged_columns()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -28,7 +71,9 @@ SET search_path = ''
 AS $$
 BEGIN
     IF current_user NOT IN ('postgres', 'supabase_admin', 'service_role') THEN
-        IF NEW.role IS DISTINCT FROM OLD.role
+        IF NEW.id IS DISTINCT FROM OLD.id
+           OR NEW.auth_user_id IS DISTINCT FROM OLD.auth_user_id
+           OR NEW.role IS DISTINCT FROM OLD.role
            OR NEW.is_active IS DISTINCT FROM OLD.is_active
            OR NEW.suspended_until IS DISTINCT FROM OLD.suspended_until
            OR NEW.unpaid_debt IS DISTINCT FROM OLD.unpaid_debt
@@ -42,10 +87,77 @@ BEGIN
 END;
 $$;
 
-DROP TRIGGER IF EXISTS trg_users_protect_privileged ON public.users;
-CREATE TRIGGER trg_users_protect_privileged
-    BEFORE UPDATE ON public.users
-    FOR EACH ROW EXECUTE FUNCTION public.protect_user_privileged_columns();
+REVOKE ALL ON FUNCTION public.protect_user_privileged_columns() FROM PUBLIC, anon, authenticated;
+
+DO $$
+DECLARE
+    v_match_count INTEGER;
+    v_table_name  TEXT;
+    v_func_name   TEXT;
+    v_tgtype      SMALLINT;
+    v_tgenabled   TEXT;
+    v_has_when    BOOLEAN;
+    v_tgattr_txt  TEXT;
+    v_trigger_def TEXT;
+BEGIN
+    SELECT COUNT(*)
+    INTO v_match_count
+    FROM pg_trigger t
+    WHERE NOT t.tgisinternal
+      AND t.tgname = 'trg_users_protect_privileged';
+
+    IF v_match_count = 0 THEN
+        CREATE TRIGGER trg_users_protect_privileged
+            BEFORE UPDATE ON public.users
+            FOR EACH ROW EXECUTE FUNCTION public.protect_user_privileged_columns();
+    ELSIF v_match_count > 1 THEN
+        RAISE EXCEPTION
+            'Trigger definition conflict: found % triggers named trg_users_protect_privileged; refusing automatic modification',
+            v_match_count;
+    ELSE
+        SELECT
+            n.nspname || '.' || c.relname,
+            pn.nspname || '.' || p.proname,
+            t.tgtype,
+            t.tgenabled::text,
+            (t.tgqual IS NOT NULL),
+            COALESCE(NULLIF(btrim(t.tgattr::text), ''), ''),
+            pg_get_triggerdef(t.oid)
+        INTO
+            v_table_name,
+            v_func_name,
+            v_tgtype,
+            v_tgenabled,
+            v_has_when,
+            v_tgattr_txt,
+            v_trigger_def
+        FROM pg_trigger t
+        JOIN pg_class c ON c.oid = t.tgrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        JOIN pg_proc p ON p.oid = t.tgfoid
+        JOIN pg_namespace pn ON pn.oid = p.pronamespace
+        WHERE NOT t.tgisinternal
+          AND t.tgname = 'trg_users_protect_privileged';
+
+        -- Expected tgtype = 19: ROW (1) + BEFORE (2) + UPDATE (16)
+        IF v_table_name IS DISTINCT FROM 'public.users'
+           OR v_func_name IS DISTINCT FROM 'public.protect_user_privileged_columns'
+           OR v_tgtype IS DISTINCT FROM 19::smallint
+           OR v_tgenabled = 'D'
+           OR v_has_when
+           OR v_tgattr_txt <> '' THEN
+            RAISE EXCEPTION
+                'Trigger definition mismatch for trg_users_protect_privileged (refusing automatic modification). Actual: table=%, function=%, tgtype=%, enabled=%, has_when=%, col_filter=%, def=% | Expected: table=public.users, function=public.protect_user_privileged_columns, tgtype=19 (BEFORE UPDATE FOR EACH ROW), enabled<>D, no WHEN/column filter',
+                v_table_name,
+                v_func_name,
+                v_tgtype,
+                v_tgenabled,
+                v_has_when,
+                v_tgattr_txt,
+                v_trigger_def;
+        END IF;
+    END IF;
+END $$;
 
 -- ----------------------------------------------------------------------------
 -- 2. ORDERS: Add cancellation, payment metadata & PIN brute-force lock columns
@@ -139,5 +251,5 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.get_my_order_pin(UUID) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.get_my_order_pin(UUID) TO authenticated;
+REVOKE ALL ON FUNCTION public.get_my_order_pin(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_my_order_pin(UUID) TO authenticated, service_role;

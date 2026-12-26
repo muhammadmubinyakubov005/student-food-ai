@@ -59,7 +59,7 @@ jobs:
       - run: npm run test:p1
 
   pg17-001-trigger-test:
-    name: PostgreSQL 17 — 001–004 & Anon Privilege Verification
+    name: PostgreSQL 17 — 001–005 & Anon Privilege Verification
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -92,6 +92,7 @@ jobs:
       - run: npm run test:003-pg17
       - run: npm run test:anon-audit-pg17
       - run: npm run test:004-pg17
+      - run: npm run test:005-pg17
 
   web:
     name: Web Frontend (Lint, Typecheck, Build)

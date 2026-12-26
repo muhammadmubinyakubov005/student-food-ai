@@ -15,6 +15,7 @@
     "test:003-pg17": "tsx --test tests/003-seed-pilot-pg17.test.ts",
     "test:anon-audit-pg17": "tsx --test tests/anon-write-audit-pg17.test.ts",
     "test:004-pg17": "tsx --test tests/004-realtime-and-auth-pg17.test.ts",
+    "test:005-pg17": "tsx --test tests/005-p0-security-hardening-pg17.test.ts",
     "test:all": "tsx --test tests/*.test.ts",
     "start": "node dist/server.js"
   },
