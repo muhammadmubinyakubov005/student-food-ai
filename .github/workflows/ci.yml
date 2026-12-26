@@ -114,6 +114,7 @@ jobs:
       - run: npm install
       - run: npm run lint
       - run: npx tsc --noEmit
+      - run: npm run test:ws
       - run: npm run build
 
   dependency-audit:

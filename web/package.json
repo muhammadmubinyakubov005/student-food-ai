@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "test:ws": "node -e \"const {execFileSync}=require('child_process');const fs=require('fs');try{execFileSync('npx',['tsc','--module','commonjs','--moduleResolution','node','--target','ES2022','--esModuleInterop','--strict','--skipLibCheck','--outDir','.tmp-ws-test','src/lib/dashboardWsClient.ts','tests/dashboard-ws-ticket.test.ts'],{stdio:'inherit',shell:process.platform==='win32'});execFileSync(process.execPath,['--test','.tmp-ws-test/tests/dashboard-ws-ticket.test.js'],{stdio:'inherit'});}finally{fs.rmSync('.tmp-ws-test',{recursive:true,force:true});}\""
   },
   "dependencies": {
     "@supabase/supabase-js": "2.49.0",

@@ -9,7 +9,7 @@ import {
   fetchMyStudentProfile,
   fetchRemoteState,
   flagRemotePinIssue,
-  getDashboardWsUrl,
+  getVoiceServerUrl,
   mapRemoteBatches,
   mapRemoteCourier,
   mapRemoteOrders,
@@ -17,6 +17,7 @@ import {
   publishRemoteBatch,
   refundRemoteOrder,
   RemoteSnapshot,
+  requestDashboardWsTicket,
   resetRemoteCourierLock,
   resetRemoteDemo,
   resolveRemoteDispute,
@@ -37,6 +38,7 @@ import {
   verifyRemoteStudentApplication,
 } from "@/lib/api";
 import { CurrencyCode, DEFAULT_UZS_RATE, formatMoney } from "@/lib/currency";
+import { createDashboardWsController } from "@/lib/dashboardWsClient";
 import { Lang } from "@/lib/i18n";
 import {
   INITIAL_BATCHES,
@@ -406,12 +408,10 @@ export function useMarketplaceState() {
     }
   }, []);
 
+  const authUserId = authUser?.id ?? null;
+
   useEffect(() => {
     let active = true;
-    let ws: WebSocket | null = null;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let attempts = 0;
-    const maxAttempts = 6;
 
     void fetchRemoteState().then((snapshot) => {
       if (active && snapshot) applyRemoteSnapshot(snapshot);
@@ -422,71 +422,49 @@ export function useMarketplaceState() {
       void syncFromSupabase();
     });
 
-    const connectWs = async () => {
-      if (!active || attempts >= maxAttempts) return;
-      if (!authUser) {
-        setWsConnected(false);
-        return;
-      }
-      const sb = getSupabaseBrowser();
-      let token: string | null = null;
-      if (sb) {
-        try {
-          const { data } = await sb.auth.getSession();
-          token = data.session?.access_token ?? null;
-        } catch {
-          token = null;
-        }
-      }
-      if (!token) {
-        setWsConnected(false);
-        return;
-      }
-      attempts += 1;
-      try {
-        ws = new WebSocket(getDashboardWsUrl(token));
-        ws.onopen = () => {
-          if (!active) return;
-          attempts = 0;
-          setWsConnected(true);
-        };
-        ws.onclose = () => {
-          if (!active) return;
-          setWsConnected(false);
-          if (attempts < maxAttempts) {
-            reconnectTimer = setTimeout(() => void connectWs(), 5000);
-          }
-        };
-        ws.onerror = () => {
-          if (active) setWsConnected(false);
-        };
-        ws.onmessage = (event) => {
-          try {
-            const parsed = JSON.parse(String(event.data)) as {
-              type?: string;
-              data?: RemoteSnapshot;
-            };
-            if (parsed.type === "state_update" && parsed.data) {
-              applyRemoteSnapshot(parsed.data);
-            }
-          } catch {
-            // Ignore malformed ws message
-          }
-        };
-      } catch {
-        setWsConnected(false);
-      }
-    };
+    if (!authUserId) {
+      setWsConnected(false);
+      return () => {
+        active = false;
+        unsubscribeDb();
+      };
+    }
 
-    void connectWs();
+    const wsController = createDashboardWsController({
+      voiceServerUrl: getVoiceServerUrl(),
+      requestTicket: requestDashboardWsTicket,
+      onStateUpdate: (data) => {
+        if (active && data) {
+          applyRemoteSnapshot(data as RemoteSnapshot);
+        }
+      },
+      onConnectionChange: (connected) => {
+        if (active) {
+          setWsConnected(connected);
+        }
+      },
+      onAuthRequired: () => {
+        if (!active) return;
+        setWsConnected(false);
+        const sb = getSupabaseBrowser();
+        if (sb) {
+          void sb.auth.getSession().then(({ data }) => {
+            if (active && !data.session) {
+              setAuthUser(null);
+            }
+          });
+        }
+      },
+    });
+
+    wsController.start();
 
     return () => {
       active = false;
       unsubscribeDb();
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      if (ws) ws.close();
+      wsController.stop();
     };
-  }, [applyRemoteSnapshot, syncFromSupabase, authUser]);
+  }, [applyRemoteSnapshot, syncFromSupabase, authUserId]);
 
   const verifiedRestaurantIds = useMemo(() => {
     return new Set(

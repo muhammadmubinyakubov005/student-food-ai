@@ -15,6 +15,13 @@ import {
 } from "./types";
 
 import { getSupabaseBrowser } from "./supabase";
+import {
+  buildDashboardWsUrl,
+  DashboardWsTicketResponse,
+  parseJsonApiResponse,
+} from "./dashboardWsClient";
+
+export type { DashboardWsTicketResponse };
 
 const VOICE_SERVER_URL = (
   process.env.NEXT_PUBLIC_VOICE_SERVER_URL ?? "http://localhost:8080"
@@ -114,6 +121,7 @@ export interface RemoteSnapshot {
 
 export interface ApiResult<T> {
   ok: boolean;
+  status?: number;
   data?: T;
   error?: string;
 }
@@ -230,9 +238,20 @@ export function mapRemoteCourier(raw: RawRemoteCourier): CourierProfile {
   };
 }
 
-export function getDashboardWsUrl(token?: string | null): string {
-  const base = `${VOICE_SERVER_URL.replace(/^http/, "ws")}/ws/dashboard`;
-  return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+export function getVoiceServerUrl(): string {
+  return VOICE_SERVER_URL;
+}
+
+export function getDashboardWsUrl(ticket: string): string {
+  return buildDashboardWsUrl(VOICE_SERVER_URL, ticket);
+}
+
+export async function requestDashboardWsTicket(): Promise<
+  ApiResult<DashboardWsTicketResponse>
+> {
+  return fetchJson<DashboardWsTicketResponse>("/api/auth/ws-ticket", {
+    method: "POST",
+  });
 }
 
 async function fetchJson<T>(
@@ -261,15 +280,7 @@ async function fetchJson<T>(
         ...(options?.headers ?? {}),
       },
     });
-    const text = await resp.text();
-    const json = text ? (JSON.parse(text) as T & { error?: string }) : undefined;
-    if (!resp.ok) {
-      return {
-        ok: false,
-        error: json?.error ?? `HTTP ${resp.status}`,
-      };
-    }
-    return { ok: true, data: json };
+    return await parseJsonApiResponse<T>(resp);
   } catch (err) {
     return {
       ok: false,
