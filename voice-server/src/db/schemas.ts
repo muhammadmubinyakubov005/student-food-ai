@@ -149,10 +149,20 @@ export const adminCourierSuspendSchema = z.object({
   debtUsd: z.coerce.number().min(0).max(1000).default(0),
 });
 
-export const adminCourierReinstateSchema = z.object({
-  note: z.string().trim().max(240).optional(),
-  clearDebt: z.boolean().default(false),
-});
+export const adminCourierReinstateSchema = z
+  .object({
+    note: z.string().trim().max(240).optional(),
+    clearDebt: z.boolean().default(false),
+  })
+  .superRefine((data, ctx) => {
+    if (data.clearDebt && (!data.note || data.note.trim().length < 3)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["note"],
+        message: "clearDebt=true bo'lganda kamida 3 belgili izoh (note) majburiy.",
+      });
+    }
+  });
 
 export function parseWithZod<S extends z.ZodTypeAny>(
   schema: S,

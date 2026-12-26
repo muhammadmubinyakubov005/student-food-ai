@@ -339,6 +339,16 @@ describe("007 Phase 2 — Student-Courier Backend API (PG 17.12)", { skip: !DB_U
     assert.equal(revRej.status, 409);
     assert.equal(revRej.body.code, "INVALID_COURIER_STATUS");
 
+    // P2-1: Cannot suspend or reinstate a rejected courier -> 409
+    assert.equal(
+      (await req(srv.url, `/api/admin/couriers/${courCId}/suspend`, { method: "POST", token: "tok-admin", body: JSON.stringify({ reason: "Invalid target", days: 7 }) })).status,
+      409
+    );
+    assert.equal(
+      (await req(srv.url, `/api/admin/couriers/${courCId}/reinstate`, { method: "POST", token: "tok-admin", body: JSON.stringify({ clearDebt: false }) })).status,
+      409
+    );
+
     const meC = await req(srv.url, "/api/auth/me", { token: "tok-sc" });
     assert.equal((meC.body.capabilities as Record<string, unknown>).courierStatus, "rejected");
     assert.equal((meC.body.capabilities as Record<string, unknown>).canOrder, true);
@@ -429,9 +439,18 @@ describe("007 Phase 2 — Student-Courier Backend API (PG 17.12)", { skip: !DB_U
     assert.equal(revSusp.status, 409);
     assert.equal(revSusp.body.code, "INVALID_COURIER_STATUS");
 
-    // Reinstate without clearing debt -> 409; with clearDebt=true -> 200
+    // P2-1: Reinstate without clearing debt -> 409; clearDebt=true WITHOUT note -> 400; with note -> 200 + distinct courier_debt_waiver ledger entry
     assert.equal((await req(srv.url, `/api/admin/couriers/${courBId}/reinstate`, { method: "POST", token: "tok-admin", body: JSON.stringify({ clearDebt: false }) })).status, 409);
+    assert.equal((await req(srv.url, `/api/admin/couriers/${courBId}/reinstate`, { method: "POST", token: "tok-admin", body: JSON.stringify({ clearDebt: true }) })).status, 400);
     assert.equal((await req(srv.url, `/api/admin/couriers/${courBId}/reinstate`, { method: "POST", token: "tok-admin", body: JSON.stringify({ clearDebt: true, note: "Resolved" }) })).status, 200);
+    const waiverTx = await pool.query<{ tx_type: string; amount_usd: string }>(
+      `SELECT tx_type, amount_usd::text FROM public.transactions WHERE user_id = $1 AND tx_type = 'courier_debt_waiver'`,
+      [IDS.userStudB]
+    );
+    assert.equal(waiverTx.rows.length, 1);
+    assert.equal(Number(waiverTx.rows[0].amount_usd), 2.5);
+    // Cannot reinstate an already approved courier -> 409
+    assert.equal((await req(srv.url, `/api/admin/couriers/${courBId}/reinstate`, { method: "POST", token: "tok-admin", body: JSON.stringify({ clearDebt: false }) })).status, 409);
     assert.equal((await req(srv.url, "/api/couriers/me/online", { method: "POST", token: "tok-sb", body: JSON.stringify({ isOnline: true }) })).status, 200);
 
     // P1-3: Even if status='approved', courier with unpaid debt is blocked on /available, /assigned, /voice/simulate & /api/state courier pools, while customer ordering still works

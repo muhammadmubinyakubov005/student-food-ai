@@ -637,15 +637,19 @@ export class PgMarketplaceRepository {
       return await withTransaction(async (client) => {
         const adminUserId =
           adminActor.userId && isUuid(adminActor.userId) ? adminActor.userId : null;
-        const found = await client.query<{ id: string; user_id: string }>(
-          `SELECT id, user_id FROM public.couriers WHERE id = $1 FOR UPDATE`,
-          [courierId]
-        );
-        if (found.rows.length === 0) {
-          throw new HttpError(404, "COURIER_NOT_FOUND", "Kuryer topilmadi.");
-        }
         const has007 = await hasCourierEcosystemSchema(client);
+        let userId = "";
+        let resetDebtUsd = 0;
         if (has007) {
+          const found = await client.query<{ id: string; user_id: string; courier_unpaid_debt: string }>(
+            `SELECT id, user_id, courier_unpaid_debt FROM public.couriers WHERE id = $1 FOR UPDATE`,
+            [courierId]
+          );
+          if (found.rows.length === 0) {
+            throw new HttpError(404, "COURIER_NOT_FOUND", "Kuryer topilmadi.");
+          }
+          userId = found.rows[0].user_id;
+          resetDebtUsd = Number(found.rows[0].courier_unpaid_debt ?? 0);
           await client.query(
             `UPDATE public.couriers
              SET courier_unpaid_debt = 0,
@@ -656,6 +660,19 @@ export class PgMarketplaceRepository {
             [courierId]
           );
         } else {
+          const found = await client.query<{ id: string; user_id: string; unpaid_debt: string }>(
+            `SELECT c.id, c.user_id, u.unpaid_debt
+             FROM public.couriers c
+             JOIN public.users u ON u.id = c.user_id
+             WHERE c.id = $1
+             FOR UPDATE OF u`,
+            [courierId]
+          );
+          if (found.rows.length === 0) {
+            throw new HttpError(404, "COURIER_NOT_FOUND", "Kuryer topilmadi.");
+          }
+          userId = found.rows[0].user_id;
+          resetDebtUsd = Number(found.rows[0].unpaid_debt ?? 0);
           await client.query(
             `UPDATE public.users
              SET unpaid_debt = 0,
@@ -663,7 +680,14 @@ export class PgMarketplaceRepository {
                  suspension_reason = NULL,
                  updated_at = NOW()
              WHERE id = $1`,
-            [found.rows[0].user_id]
+            [userId]
+          );
+        }
+        if (resetDebtUsd > 0) {
+          await client.query(
+            `INSERT INTO public.transactions (user_id, tx_type, amount_usd, direction, note)
+             VALUES ($1, 'courier_debt_admin_reset', $2, 'credit', 'Admin lock reset debt zeroing')`,
+            [userId, resetDebtUsd]
           );
         }
         await insertAudit(client, {
@@ -671,9 +695,13 @@ export class PgMarketplaceRepository {
           entityType: "courier",
           entityId: courierId,
           action: "COURIER_LOCK_RESET",
-          payload: { courierScoped: has007 },
+          payload: {
+            courierScoped: has007,
+            resetDebtUsd,
+            ledgerTxType: resetDebtUsd > 0 ? "courier_debt_admin_reset" : null,
+          },
         });
-        return { id: courierId, unpaidDebtUsd: 0, suspendedUntil: null };
+        return { id: courierId, unpaidDebtUsd: 0, suspendedUntil: null, resetDebtUsd };
       });
     } catch (err) {
       mapPgError(err);
@@ -1830,12 +1858,19 @@ export class PgMarketplaceRepository {
         }
         const adminUserId =
           adminActor.userId && isUuid(adminActor.userId) ? adminActor.userId : null;
-        const found = await client.query<{ id: string }>(
-          `SELECT id FROM public.couriers WHERE id = $1 FOR UPDATE`,
+        const found = await client.query<{ id: string; courier_status: string }>(
+          `SELECT id, courier_status::text AS courier_status FROM public.couriers WHERE id = $1 FOR UPDATE`,
           [courierId]
         );
         if (found.rows.length === 0) {
           throw new HttpError(404, "COURIER_NOT_FOUND", "Kuryer topilmadi.");
+        }
+        if (found.rows[0].courier_status !== "approved" && found.rows[0].courier_status !== "suspended") {
+          throw new HttpError(
+            409,
+            "INVALID_COURIER_STATUS",
+            `Faqat 'approved' yoki 'suspended' kuryer to'xtatilishi mumkin (joriy holat: ${found.rows[0].courier_status}).`
+          );
         }
         const safeDays = Math.max(1, Math.min(365, Math.floor(input.days)));
         const safeDebt = Math.max(0, Math.min(1000, Number(input.debtUsd.toFixed(2))));
@@ -1891,13 +1926,16 @@ export class PgMarketplaceRepository {
           adminActor.userId && isUuid(adminActor.userId) ? adminActor.userId : null;
         const found = await client.query<{
           id: string;
+          user_id: string;
+          courier_status: string;
           courier_unpaid_debt: string;
           date_of_birth: string | Date | null;
           age_verified_at: Date | null;
           legal_eligibility_declared: boolean;
           student_verification_state: string;
         }>(
-          `SELECT c.id, c.courier_unpaid_debt, c.date_of_birth, c.age_verified_at,
+          `SELECT c.id, c.user_id, c.courier_status::text AS courier_status,
+                  c.courier_unpaid_debt, c.date_of_birth, c.age_verified_at,
                   c.legal_eligibility_declared, s.verification_state::text AS student_verification_state
            FROM public.couriers c
            JOIN public.students s ON s.id = c.student_id
@@ -1909,7 +1947,23 @@ export class PgMarketplaceRepository {
           throw new HttpError(404, "COURIER_NOT_FOUND", "Kuryer topilmadi.");
         }
         const r = found.rows[0];
-        if (!input.clearDebt && Number(r.courier_unpaid_debt) > 0) {
+        if (r.courier_status !== "suspended") {
+          throw new HttpError(
+            409,
+            "INVALID_COURIER_STATUS",
+            `Faqat 'suspended' kuryer tiklanishi mumkin (joriy holat: ${r.courier_status}).`
+          );
+        }
+        const prevDebt = Number(r.courier_unpaid_debt ?? 0);
+        const cleanNote = input.note?.trim() ?? "";
+        if (input.clearDebt && cleanNote.length < 3) {
+          throw new HttpError(
+            400,
+            "DEBT_WAIVER_NOTE_REQUIRED",
+            "Qarzni kechirish (clearDebt=true) uchun kamida 3 belgili izoh majburiy."
+          );
+        }
+        if (!input.clearDebt && prevDebt > 0) {
           throw new HttpError(409, "UNPAID_COURIER_DEBT", "Tiklashdan oldin kuryer qarzi yopilishi kerak.");
         }
         const age = calculateAgeYears(r.date_of_birth);
@@ -1933,20 +1987,34 @@ export class PgMarketplaceRepository {
                review_note = $4,
                updated_at = NOW()
            WHERE id = $1`,
-          [courierId, input.clearDebt, adminUserId, input.note?.trim() ?? null]
+          [courierId, input.clearDebt, adminUserId, cleanNote || null]
         );
+        const waivedDebtUsd = input.clearDebt && prevDebt > 0 ? prevDebt : 0;
+        if (waivedDebtUsd > 0) {
+          await client.query(
+            `INSERT INTO public.transactions (user_id, tx_type, amount_usd, direction, note)
+             VALUES ($1, 'courier_debt_waiver', $2, 'credit', $3)`,
+            [r.user_id, waivedDebtUsd, `Admin debt waiver on reinstate: ${cleanNote}`]
+          );
+        }
         await insertAudit(client, {
           actorUserId: adminUserId,
           entityType: "courier",
           entityId: courierId,
           action: "COURIER_REINSTATED",
-          payload: { clearedDebt: input.clearDebt, note: input.note?.trim() ?? null },
+          payload: {
+            clearedDebt: input.clearDebt,
+            waivedDebtUsd,
+            ledgerTxType: waivedDebtUsd > 0 ? "courier_debt_waiver" : null,
+            note: cleanNote || null,
+          },
         });
         return {
           id: courierId,
           courierStatus: "approved" as CourierLifecycleStatus,
           courierSuspendedUntil: null,
-          courierUnpaidDebtUsd: input.clearDebt ? 0 : Number(r.courier_unpaid_debt),
+          courierUnpaidDebtUsd: input.clearDebt ? 0 : prevDebt,
+          waivedDebtUsd,
         };
       });
     } catch (err) {
