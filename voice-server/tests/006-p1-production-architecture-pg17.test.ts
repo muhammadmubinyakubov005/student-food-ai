@@ -545,4 +545,38 @@ describe("006_p1_production_architecture.sql — PostgreSQL 17.12 Hardening Suit
       /chk_users_admin_requires_auth_uid/i
     );
   });
+
+  it("8. Cross-student RLS isolation: Student A=3 orders, Student B=1 order, foreign=0 & mutual UPDATE blocked", async () => {
+    const ordA2 = "f1000000-0000-4000-8000-000000000003";
+    const ordA3 = "f1000000-0000-4000-8000-000000000004";
+    const c = await pool.connect();
+    try {
+      await c.query("BEGIN");
+      await c.query(
+        `INSERT INTO public.orders (id, order_code, student_id, restaurant_id, food_subtotal_usd, total_paid_usd, pickup_qr_code, delivery_pin, status)
+         VALUES
+           ($1, 'T006-ORD-A2', $3, $4, 2.00, 2.00, 'QR-T006-A2', '3579', 'pending_payment'::public.order_status),
+           ($2, 'T006-ORD-A3', $3, $4, 2.00, 2.00, 'QR-T006-A3', '4680', 'pending_payment'::public.order_status)`,
+        [ordA2, ordA3, IDS.studA, IDS.restA]
+      );
+
+      // Student A (owns 3 orders: ordA, ordA2, ordA3; foreign: ordB)
+      await c.query(`SET LOCAL ROLE authenticated`);
+      await c.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [IDS.authStudA]);
+      assert.equal((await c.query<{ c: number }>(`SELECT COUNT(*)::int AS c FROM (SELECT id FROM public.orders) q`)).rows[0].c, 3);
+      assert.equal((await c.query<{ c: number }>(`SELECT COUNT(*)::int AS c FROM (SELECT id FROM public.orders WHERE id = $1) q`, [IDS.ordB])).rows[0].c, 0);
+      assert.equal((await c.query(`UPDATE public.students SET dorm_room = 'HACK-A' WHERE id = $1`, [IDS.studB])).rowCount, 0);
+      assert.equal((await c.query(`UPDATE public.users SET full_name = 'HACK-A' WHERE id = $1`, [IDS.userStudB])).rowCount, 0);
+
+      // Student B (owns 1 order: ordB; foreign: ordA, ordA2, ordA3)
+      await c.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [IDS.authStudB]);
+      assert.equal((await c.query<{ c: number }>(`SELECT COUNT(*)::int AS c FROM (SELECT id FROM public.orders) q`)).rows[0].c, 1);
+      assert.equal((await c.query<{ c: number }>(`SELECT COUNT(*)::int AS c FROM (SELECT id FROM public.orders WHERE id IN ($1, $2, $3)) q`, [IDS.ordA, ordA2, ordA3])).rows[0].c, 0);
+      assert.equal((await c.query(`UPDATE public.students SET dorm_room = 'HACK-B' WHERE id = $1`, [IDS.studA])).rowCount, 0);
+      assert.equal((await c.query(`UPDATE public.users SET full_name = 'HACK-B' WHERE id = $1`, [IDS.userStudA])).rowCount, 0);
+    } finally {
+      await c.query("ROLLBACK").catch(() => {});
+      c.release();
+    }
+  });
 });
