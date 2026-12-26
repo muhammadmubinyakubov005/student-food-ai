@@ -435,7 +435,7 @@ describe("007 Phase 2 — Student-Courier Backend API (PG 17.12)", { skip: !DB_U
     assert.equal((await req(srv.url, "/api/couriers/me/online", { method: "POST", token: "tok-sb", body: JSON.stringify({ isOnline: true }) })).status, 200);
 
     // P1-3: Even if status='approved', courier with unpaid debt is blocked on /available, /assigned, /voice/simulate & /api/state courier pools, while customer ordering still works
-    await pool.query(`UPDATE public.couriers SET courier_unpaid_debt = 1.75 WHERE id = $1`, [courBId]);
+    await pool.query(`UPDATE public.couriers SET is_online = FALSE, courier_unpaid_debt = 1.75 WHERE id = $1`, [courBId]);
     assert.equal((await req(srv.url, "/api/orders/courier/available", { token: "tok-sb" })).status, 403);
     assert.equal((await req(srv.url, "/api/orders/courier/assigned", { token: "tok-sb" })).status, 403);
     assert.equal((await req(srv.url, "/api/voice/simulate", { method: "POST", token: "tok-sb", body: JSON.stringify({ role: "courier", prompt: "open orders" }) })).status, 403);
@@ -447,6 +447,7 @@ describe("007 Phase 2 — Student-Courier Backend API (PG 17.12)", { skip: !DB_U
     const ordWhileDebt = await req(srv.url, "/api/orders", { method: "POST", token: "tok-sb", body: JSON.stringify({ batchId, quantity: 1, fulfillmentMode: "self_pickup", idempotencyKey: "api007-sb-debt-cust" }) });
     assert.equal(ordWhileDebt.status, 201);
     await pool.query(`UPDATE public.couriers SET courier_unpaid_debt = 0 WHERE id = $1`, [courBId]);
+    assert.equal((await req(srv.url, "/api/couriers/me/online", { method: "POST", token: "tok-sb", body: JSON.stringify({ isOnline: true }) })).status, 200);
   });
 
   it("4. Self-delivery blocked, order separation, PII isolation, max_batch_size & parallel accept race", async () => {

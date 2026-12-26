@@ -2083,19 +2083,22 @@ export class PgMarketplaceRepository {
     try {
       return await withTransaction(async (client) => {
         const userId = await this.ensureUserId(client, actor);
+        const has007 = await hasCourierEcosystemSchema(client);
         const isAdmin = actor.role === "admin";
+        const cols = has007
+          ? `c.id, c.user_id, c.is_online, c.courier_agreement_accepted_at,
+             c.courier_status, c.age_verified_at, c.courier_suspended_until, c.courier_unpaid_debt,
+             u.suspended_until, u.unpaid_debt`
+          : `c.id, c.user_id, c.is_online, c.courier_agreement_accepted_at,
+             u.suspended_until, u.unpaid_debt`;
         const { rows } = await client.query(
           isAdmin
-            ? `SELECT c.id, c.user_id, c.is_online, c.courier_agreement_accepted_at,
-                      c.courier_status, c.age_verified_at, c.courier_suspended_until, c.courier_unpaid_debt,
-                      u.suspended_until, u.unpaid_debt
+            ? `SELECT ${cols}
                FROM public.couriers c
                JOIN public.users u ON u.id = c.user_id
                WHERE c.id = $1
                FOR UPDATE OF c`
-            : `SELECT c.id, c.user_id, c.is_online, c.courier_agreement_accepted_at,
-                      c.courier_status, c.age_verified_at, c.courier_suspended_until, c.courier_unpaid_debt,
-                      u.suspended_until, u.unpaid_debt
+            : `SELECT ${cols}
                FROM public.couriers c
                JOIN public.users u ON u.id = c.user_id
                WHERE c.id = $1 AND c.user_id = $2
