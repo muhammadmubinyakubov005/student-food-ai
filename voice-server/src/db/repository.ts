@@ -1751,8 +1751,8 @@ export class PgMarketplaceRepository {
           if (!row.legal_eligibility_declared) {
             throw new HttpError(409, "LEGAL_DECLARATION_REQUIRED", "Huquqiy rozilik berilmagan.");
           }
-          if (input.ageVerified === false) {
-            throw new HttpError(400, "AGE_VERIFICATION_REQUIRED", "Tasdiqlash uchun yosh tekshiruvi majburiy.");
+          if (input.ageVerified !== true) {
+            throw new HttpError(400, "AGE_VERIFICATION_REQUIRED", "Tasdiqlash uchun yosh tekshiruvi (ageVerified=true) majburiy.");
           }
           await client.query(
             `UPDATE public.couriers

@@ -343,11 +343,21 @@ describe("007 Phase 2 — Student-Courier Backend API (PG 17.12)", { skip: !DB_U
     orderC2Id = String(oc2.body.id);
     assert.equal((await req(srv.url, "/api/couriers/me/online", { method: "POST", token: "tok-sc", body: JSON.stringify({ isOnline: true }) })).status, 403);
 
-    // Admin approves A & B (missing ageVerified=false rejected)
+    // Admin approves A & B (both ageVerified=false AND omitted/undefined ageVerified must be rejected)
     assert.equal(
       (await req(srv.url, `/api/admin/couriers/${courAId}/review`, { method: "POST", token: "tok-admin", body: JSON.stringify({ decision: "approved", ageVerified: false }) })).status,
       400
     );
+    assert.equal(
+      (await req(srv.url, `/api/admin/couriers/${courAId}/review`, { method: "POST", token: "tok-admin", body: JSON.stringify({ decision: "approved" }) })).status,
+      400
+    );
+    const stillPend = await pool.query<{ courier_status: string; age_verified_at: Date | null }>(
+      `SELECT courier_status::text, age_verified_at FROM public.couriers WHERE id = $1`,
+      [courAId]
+    );
+    assert.equal(stillPend.rows[0].courier_status, "pending");
+    assert.equal(stillPend.rows[0].age_verified_at, null);
     assert.equal(
       (await req(srv.url, `/api/admin/couriers/${courAId}/review`, { method: "POST", token: "tok-admin", body: JSON.stringify({ decision: "approved", ageVerified: true, note: "Verified 21yo" }) })).status,
       200

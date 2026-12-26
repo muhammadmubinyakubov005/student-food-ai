@@ -127,11 +127,21 @@ export const courierOnlineSchema = z.object({
   isOnline: z.boolean().optional(),
 });
 
-export const adminCourierReviewSchema = z.object({
-  decision: z.enum(["approved", "rejected"]),
-  ageVerified: z.boolean().optional(),
-  note: z.string().trim().max(240).optional(),
-});
+export const adminCourierReviewSchema = z
+  .object({
+    decision: z.enum(["approved", "rejected"]),
+    ageVerified: z.boolean().optional(),
+    note: z.string().trim().max(240).optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.decision === "approved" && data.ageVerified !== true) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["ageVerified"],
+        message: "Tasdiqlash uchun ageVerified === true bo'lishi majburiy.",
+      });
+    }
+  });
 
 export const adminCourierSuspendSchema = z.object({
   reason: z.string().trim().min(2).max(240),
