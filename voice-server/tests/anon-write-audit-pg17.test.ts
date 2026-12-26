@@ -125,7 +125,8 @@ describe("Post-003 Anon PATCH/DELETE RLS & Privilege Audit — PostgreSQL 17.12"
   it("1. Explains post-003 HTTP 200 [] vs HTTP 401: Supabase GRANT ALL + RLS returns 0 rows for UPDATE/DELETE and 42501 for INSERT", async () => {
     // Confirm Supabase-like default privileges exist on anon
     const privs = await pool.query<{ table_name: string; privs: string[] }>(`
-      SELECT table_name, array_agg(privilege_type ORDER BY privilege_type) AS privs
+      SELECT table_name::text AS table_name,
+             array_agg(privilege_type::text ORDER BY privilege_type::text) AS privs
       FROM information_schema.table_privileges
       WHERE table_schema = 'public'
         AND grantee = 'anon'
@@ -207,7 +208,7 @@ describe("Post-003 Anon PATCH/DELETE RLS & Privilege Audit — PostgreSQL 17.12"
     try {
       await c.query("BEGIN");
       await c.query(`SET LOCAL ROLE anon`);
-      await c.query(`TRUNCATE TABLE public.food_batches`);
+      await c.query(`TRUNCATE TABLE public.food_batches CASCADE`);
       const after = await c.query<{ c: number }>(`SELECT COUNT(*)::int AS c FROM public.food_batches`);
       assert.equal(after.rows[0].c, 0, "TRUNCATE bypassed RLS inside rolled-back tx");
     } finally {
