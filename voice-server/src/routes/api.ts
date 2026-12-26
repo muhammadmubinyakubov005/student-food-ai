@@ -60,12 +60,40 @@ function sendError(res: import("express").Response, err: unknown, fallback: stri
   res.status(400).json({ error: err instanceof Error ? err.message : fallback });
 }
 
+export interface WsTicketRateLimitConfig {
+  windowMs?: number;
+  ipMax?: number;
+  userMax?: number;
+}
+
 export function createApiRouter(
   broadcastState: () => void,
-  options?: { disablePinRateLimit?: boolean }
+  options?: {
+    disablePinRateLimit?: boolean;
+    wsTicketRateLimit?: WsTicketRateLimitConfig;
+  }
 ): Router {
   const router = Router();
   const noopLimiter = (_req: unknown, _res: unknown, next: () => void) => next();
+  const wsTicketWindowMs = options?.wsTicketRateLimit?.windowMs ?? 60_000;
+  const wsTicketIpMax = options?.wsTicketRateLimit?.ipMax ?? 30;
+  const wsTicketUserMax = options?.wsTicketRateLimit?.userMax ?? 15;
+  const wsTicketIpLimiter = options?.disablePinRateLimit
+    ? noopLimiter
+    : createRateLimiter({
+        windowMs: wsTicketWindowMs,
+        max: wsTicketIpMax,
+        keyPrefix: "ws-ticket-ip",
+        keyByUser: false,
+      });
+  const wsTicketUserLimiter = options?.disablePinRateLimit
+    ? noopLimiter
+    : createRateLimiter({
+        windowMs: wsTicketWindowMs,
+        max: wsTicketUserMax,
+        keyPrefix: "ws-ticket-user",
+        keyByUser: true,
+      });
   const pinRateLimiter = options?.disablePinRateLimit
     ? noopLimiter
     : createRateLimiter({ windowMs: 5 * 60_000, max: 15, keyPrefix: "pin", keyByUser: true });
@@ -138,15 +166,22 @@ export function createApiRouter(
   });
 
   // Single-use, short-lived (30s) opaque WebSocket ticket (prevents raw JWT in URL query strings)
-  router.post("/api/auth/ws-ticket", requireAuth, courierSelfWriteLimiter, async (req, res) => {
-    try {
-      const actor = await resolveActorFromRequest(req);
-      const issued = issueDashboardWsTicket(actor);
-      res.status(201).json(issued);
-    } catch (err) {
-      sendError(res, err, "Could not issue WebSocket ticket");
+  // Order: pre-auth IP rate limit -> requireAuth -> dedicated per-user ws-ticket rate limit
+  router.post(
+    "/api/auth/ws-ticket",
+    wsTicketIpLimiter,
+    requireAuth,
+    wsTicketUserLimiter,
+    async (req, res) => {
+      try {
+        const actor = await resolveActorFromRequest(req);
+        const issued = issueDashboardWsTicket(actor);
+        res.status(201).json(issued);
+      } catch (err) {
+        sendError(res, err, "Could not issue WebSocket ticket");
+      }
     }
-  });
+  );
 
   router.get("/api/admin/persistence-status", requireAdminAuth, async (_req, res) => {
     const status = await getSupabasePersistenceStatus();

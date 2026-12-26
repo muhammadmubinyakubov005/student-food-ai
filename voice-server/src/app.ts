@@ -7,7 +7,7 @@ import { store } from "./store.js";
 import { assertProductionDatabaseConfigured, isPgConfigured } from "./db/pool.js";
 import { pgRepo } from "./db/repository.js";
 import { runVoiceTurn } from "./geminiTools.js";
-import { createApiRouter } from "./routes/api.js";
+import { createApiRouter, WsTicketRateLimitConfig } from "./routes/api.js";
 import { createTwilioRouter } from "./routes/twilio.js";
 import { createPaymentsRouter } from "./routes/payments.js";
 import {
@@ -25,6 +25,8 @@ import {
 export interface CreateAppOptions {
   tokenVerifier?: TokenVerifier;
   disableRateLimit?: boolean;
+  trustProxy?: boolean | number | string;
+  wsTicketRateLimit?: WsTicketRateLimitConfig;
 }
 
 export function createApp(options?: CreateAppOptions) {
@@ -36,7 +38,7 @@ export function createApp(options?: CreateAppOptions) {
   }
 
   const app = express();
-  app.set("trust proxy", 1);
+  app.set("trust proxy", options?.trustProxy !== undefined ? options.trustProxy : 1);
   app.use(securityHeaders);
   app.use(
     cors({
@@ -109,7 +111,12 @@ export function createApp(options?: CreateAppOptions) {
     }
   }
 
-  app.use(createApiRouter(broadcastState, { disablePinRateLimit: options?.disableRateLimit }));
+  app.use(
+    createApiRouter(broadcastState, {
+      disablePinRateLimit: options?.disableRateLimit,
+      wsTicketRateLimit: options?.wsTicketRateLimit,
+    })
+  );
   app.use(createPaymentsRouter(broadcastState));
   app.use(createTwilioRouter(broadcastState));
 

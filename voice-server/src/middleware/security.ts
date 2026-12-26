@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import net from "node:net";
 import type { NextFunction, Request, Response } from "express";
 import twilio from "twilio";
 import { config, getWsSigningSecret, isProductionEnv, isTwilioSignatureEnforced } from "../config.js";
@@ -434,9 +435,123 @@ export function securityHeaders(_req: Request, res: Response, next: NextFunction
   next();
 }
 
-interface RateBucket {
+export const MAX_RATE_LIMIT_BUCKETS = 10_000;
+export const RATE_LIMIT_PRUNE_INTERVAL_MS = 5_000;
+
+export class RateLimitCapacityError extends Error {
+  readonly statusCode = 503;
+  readonly code = "RATE_LIMIT_CAPACITY_EXCEEDED";
+  constructor(message = "Rate limiter capacity exceeded.") {
+    super(message);
+    this.name = "RateLimitCapacityError";
+  }
+}
+
+export interface RateBucket {
   count: number;
   resetAt: number;
+}
+
+export interface RateLimitStore {
+  increment(key: string, windowMs: number, now: number): RateBucket;
+}
+
+export class InMemoryRateLimitStore implements RateLimitStore {
+  private readonly buckets = new Map<string, RateBucket>();
+  private readonly maxBuckets: number;
+  private readonly pruneIntervalMs: number;
+  private lastPruneAt = 0;
+  private pruneRuns = 0;
+
+  constructor(
+    maxBuckets = MAX_RATE_LIMIT_BUCKETS,
+    pruneIntervalMs = RATE_LIMIT_PRUNE_INTERVAL_MS
+  ) {
+    this.maxBuckets = Math.max(1, maxBuckets);
+    this.pruneIntervalMs = Math.max(1, pruneIntervalMs);
+  }
+
+  get size(): number {
+    return this.buckets.size;
+  }
+
+  get pruneCount(): number {
+    return this.pruneRuns;
+  }
+
+  private pruneExpired(now: number): void {
+    this.lastPruneAt = now;
+    this.pruneRuns += 1;
+    for (const [k, v] of this.buckets.entries()) {
+      if (now >= v.resetAt) {
+        this.buckets.delete(k);
+      }
+    }
+  }
+
+  increment(key: string, windowMs: number, now: number): RateBucket {
+    if (this.buckets.size > 0 && now - this.lastPruneAt >= this.pruneIntervalMs) {
+      this.pruneExpired(now);
+    }
+
+    const existing = this.buckets.get(key);
+    if (existing) {
+      if (now >= existing.resetAt) {
+        existing.count = 1;
+        existing.resetAt = now + windowMs;
+        return existing;
+      }
+      existing.count += 1;
+      return existing;
+    }
+
+    if (this.buckets.size >= this.maxBuckets) {
+      // Throttled prune already ran at top of increment() if pruneIntervalMs elapsed.
+      // Fail-closed in O(1) without evicting active buckets or scanning Map on every flood request.
+      throw new RateLimitCapacityError();
+    }
+
+    const bucket: RateBucket = { count: 1, resetAt: now + windowMs };
+    this.buckets.set(key, bucket);
+    return bucket;
+  }
+}
+
+/**
+ * Normalizes IPv4, IPv6, and IPv4-mapped IPv6 (`::ffff:a.b.c.d`) addresses into a
+ * canonical rate-limit key using Node.js `net.isIP`. Invalid or empty inputs map to `"unknown"`.
+ */
+export function normalizeIp(rawIp: string): string {
+  let clean = rawIp.trim();
+  if (!clean) return "unknown";
+
+  if (clean.startsWith("[") && clean.endsWith("]")) {
+    clean = clean.slice(1, -1).trim();
+  }
+  const zoneIdx = clean.indexOf("%");
+  if (zoneIdx !== -1) {
+    clean = clean.slice(0, zoneIdx);
+  }
+  clean = clean.toLowerCase();
+
+  if (clean.startsWith("::ffff:")) {
+    const mappedV4 = clean.slice(7);
+    if (net.isIP(mappedV4) === 4) {
+      return mappedV4;
+    }
+  }
+
+  return net.isIP(clean) !== 0 ? clean : "unknown";
+}
+
+/**
+ * Resolves the client IP strictly from Express's `req.ip` (which honors `app.get("trust proxy")`)
+ * or the underlying TCP socket address. Never reads raw `X-Forwarded-For` directly so spoofed
+ * proxy headers cannot bypass IP rate limits.
+ */
+export function resolveClientIp(req: Request): string {
+  const raw = req.ip || req.socket?.remoteAddress || "";
+  return normalizeIp(raw);
 }
 
 export function createRateLimiter(options: {
@@ -444,51 +559,53 @@ export function createRateLimiter(options: {
   max: number;
   keyPrefix: string;
   keyByUser?: boolean;
+  store?: RateLimitStore;
 }) {
-  const buckets = new Map<string, RateBucket>();
+  const store: RateLimitStore = options.store ?? new InMemoryRateLimitStore();
 
   return (req: Request, res: Response, next: NextFunction): void => {
-    const now = Date.now();
-    const clientIp =
-      req.ip ||
-      String(req.headers["x-forwarded-for"] ?? "")
-        .split(",")[0]
-        .trim() ||
-      "unknown";
-    const actor = (req as Request & { actor?: AuthActor }).actor;
-    const identity =
-      options.keyByUser && actor?.authenticated && actor.authUserId
-        ? `u:${actor.authUserId}`
-        : `ip:${clientIp}`;
-    const key = `${options.keyPrefix}:${identity}`;
+    try {
+      const now = Date.now();
+      const clientIp = resolveClientIp(req);
+      const actor = (req as Request & { actor?: AuthActor }).actor;
+      const identity =
+        options.keyByUser && actor?.authenticated && actor.authUserId
+          ? `u:${actor.authUserId}`
+          : `ip:${clientIp}`;
+      const key = `${options.keyPrefix}:${identity}`;
 
-    let bucket = buckets.get(key);
-    if (!bucket || now >= bucket.resetAt) {
-      bucket = { count: 0, resetAt: now + options.windowMs };
-      buckets.set(key, bucket);
-    }
+      const bucket = store.increment(key, options.windowMs, now);
+      const remaining = Math.max(0, options.max - bucket.count);
+      res.setHeader("X-RateLimit-Limit", String(options.max));
+      res.setHeader("X-RateLimit-Remaining", String(remaining));
 
-    if (buckets.size > 1000) {
-      for (const [k, v] of buckets.entries()) {
-        if (now >= v.resetAt) {
-          buckets.delete(k);
-        }
+      if (bucket.count > options.max) {
+        const retryAfterSeconds = Math.max(
+          1,
+          Math.ceil((bucket.resetAt - now) / 1000)
+        );
+        res.setHeader("Retry-After", String(retryAfterSeconds));
+        res.status(429).json({
+          error: "Too many requests. Please slow down and try again shortly.",
+        });
+        return;
       }
-    }
 
-    bucket.count += 1;
-    const remaining = Math.max(0, options.max - bucket.count);
-    res.setHeader("X-RateLimit-Limit", String(options.max));
-    res.setHeader("X-RateLimit-Remaining", String(remaining));
-
-    if (bucket.count > options.max) {
-      res.status(429).json({
-        error: "Too many requests. Please slow down and try again shortly.",
+      next();
+    } catch (err) {
+      if (err instanceof RateLimitCapacityError) {
+        res.status(503).json({
+          error: "Rate limiter capacity temporarily exceeded.",
+          code: err.code,
+        });
+        return;
+      }
+      // Fail-closed: never allow requests to bypass rate limiting on limiter failure
+      res.status(503).json({
+        error: "Rate limiter temporarily unavailable.",
+        code: "RATE_LIMITER_UNAVAILABLE",
       });
-      return;
     }
-
-    next();
   };
 }
 
