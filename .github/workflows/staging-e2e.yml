@@ -38,14 +38,6 @@ jobs:
     defaults:
       run:
         working-directory: voice-server
-    env:
-      STAGING_SUPABASE_URL: ${{ secrets.STAGING_SUPABASE_URL }}
-      STAGING_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.STAGING_SUPABASE_PUBLISHABLE_KEY }}
-      STAGING_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.STAGING_SUPABASE_SERVICE_ROLE_KEY }}
-      E2E_EXPIRED_JWT: ${{ secrets.STAGING_E2E_EXPIRED_JWT }}
-      EXPECTED_STAGING_PROJECT_REF: ${{ inputs.expected_staging_ref }}
-      E2E_MODE: ${{ inputs.mode }}
-      E2E_CONFIRM_ORPHAN_DELETE: ${{ inputs.confirm_orphan_delete }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -53,4 +45,13 @@ jobs:
           node-version: "22"
       - run: npm install
       - run: npm run typecheck
-      - run: npx tsx --test tests/staging-jwt-e2e.test.ts
+      - name: Run Controlled Staging JWT E2E
+        env:
+          STAGING_SUPABASE_URL: ${{ secrets.STAGING_SUPABASE_URL }}
+          STAGING_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.STAGING_SUPABASE_PUBLISHABLE_KEY }}
+          STAGING_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.STAGING_SUPABASE_SERVICE_ROLE_KEY }}
+          E2E_EXPIRED_JWT: ${{ secrets.STAGING_E2E_EXPIRED_JWT }}
+          EXPECTED_STAGING_PROJECT_REF: ${{ inputs.expected_staging_ref }}
+          E2E_MODE: ${{ inputs.mode }}
+          E2E_CONFIRM_ORPHAN_DELETE: ${{ inputs.confirm_orphan_delete }}
+        run: npx tsx --test tests/staging-jwt-e2e.test.ts
