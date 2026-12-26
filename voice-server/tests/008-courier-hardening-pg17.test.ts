@@ -117,6 +117,7 @@ describe("008_courier_defense_and_privacy.sql — PostgreSQL 17.12 Security Suit
         SELECT NULLIF(current_setting('request.jwt.claim.sub', true), '')::uuid;
       $$;
       DO $$ BEGIN DROP PUBLICATION IF EXISTS supabase_realtime; CREATE PUBLICATION supabase_realtime; END $$;
+      GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
       ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role;
     `);
 
@@ -216,11 +217,11 @@ describe("008_courier_defense_and_privacy.sql — PostgreSQL 17.12 Security Suit
       await c.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [IDS.authStudA]);
       const dobAfterRb = await c.query(`SELECT date_of_birth FROM public.couriers WHERE id = $1`, [IDS.courA]);
       assert.equal(dobAfterRb.rows.length, 1);
-      await c.query("ROLLBACK");
     } finally {
+      await c.query("ROLLBACK").catch(() => {});
       c.release();
+      await runInTx(pool, MIG_008);
     }
-    await runInTx(pool, MIG_008);
   });
 
   it("2. P2-1: Eligible assignment, expired suspension PASS; debt/suspension/agreement/age/self-delivery REJECTED", async () => {
@@ -345,9 +346,8 @@ describe("008_courier_defense_and_privacy.sql — PostgreSQL 17.12 Security Suit
       for (const [sp, sql, params] of blockedUpdates) {
         await assertRejected(c, sp, sql, params, /^42501$/, /permission denied/i);
       }
-
-      await c.query("ROLLBACK");
     } finally {
+      await c.query("ROLLBACK").catch(() => {});
       c.release();
     }
 
@@ -446,14 +446,17 @@ describe("008_courier_defense_and_privacy.sql — PostgreSQL 17.12 Security Suit
       await tx2.query("ROLLBACK").catch(() => {});
       tx1.release();
       tx2.release();
-      // Restore fixtures to clean state
+      // Restore fixtures via legal lifecycle transitions only (never picked_up -> confirmed)
       await pool.query(
         `UPDATE public.couriers
          SET courier_status = 'approved', courier_unpaid_debt = 0, courier_suspended_until = NULL
          WHERE id = $1`,
         [IDS.courA]
       );
-      await pool.query(`UPDATE public.orders SET courier_id = NULL, status = 'confirmed' WHERE id IN ($1, $2)`, [IDS.ordB1, IDS.ordB2]);
+      await pool.query(
+        `UPDATE public.orders SET status = 'delivered' WHERE id = $1 AND status = 'picked_up'`,
+        [IDS.ordB2]
+      );
     }
   });
 });
