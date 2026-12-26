@@ -80,16 +80,26 @@ export function createApp(options?: CreateAppOptions) {
     for (const [client, actor] of dashboardClients.entries()) {
       if (client.readyState === WebSocket.OPEN) {
         if (isPgConfigured()) {
-          void pgRepo
-            .getSnapshotForActor(actor)
-            .then((scoped) => {
-              if (client.readyState === WebSocket.OPEN) {
-                client.send(JSON.stringify({ type: "state_update", data: scoped }));
+          void (async () => {
+            let effectiveActor = actor;
+            if (actor.authMode === "supabase_jwt" && actor.authUserId) {
+              const fresh = await pgRepo.resolveActorByAuthUid(actor.authUserId);
+              if (!fresh || !fresh.isActive || fresh.role !== actor.role) {
+                dashboardClients.delete(client);
+                if (client.readyState === WebSocket.OPEN) {
+                  client.close(4003, "Session revoked: account inactive or role changed");
+                }
+                return;
               }
-            })
-            .catch(() => {
-              // Ignore transient snapshot errors during broadcast
-            });
+              effectiveActor = fresh;
+            }
+            const scoped = await pgRepo.getSnapshotForActor(effectiveActor);
+            if (client.readyState === WebSocket.OPEN) {
+              client.send(JSON.stringify({ type: "state_update", data: scoped }));
+            }
+          })().catch(() => {
+            // Ignore transient snapshot errors during broadcast
+          });
         } else {
           const scoped = store.getSnapshotForActor(actor);
           client.send(JSON.stringify({ type: "state_update", data: scoped }));

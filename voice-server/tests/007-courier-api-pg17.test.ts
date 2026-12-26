@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Pool } from "pg";
+import { WebSocket } from "ws";
 import { createApp } from "../src/app.js";
 import { closeDbPool, setDbPoolForTest } from "../src/db/pool.js";
 import { AuthActor } from "../src/middleware/security.js";
@@ -88,7 +89,8 @@ function dobYearsAgo(years: number): string {
 
 describe("007 Phase 2 — Student-Courier Backend API (PG 17.12)", { skip: !DB_URL }, () => {
   let pool: Pool;
-  let srv: { url: string; close: () => Promise<void> };
+  let srv: { url: string; wsUrl: string; broadcastState: () => void; close: () => Promise<void> };
+  const prevAdminApiKey = process.env.ADMIN_API_KEY;
   let batchId = "";
   let courAId = "";
   let courBId = "";
@@ -171,7 +173,8 @@ describe("007 Phase 2 — Student-Courier Backend API (PG 17.12)", { skip: !DB_U
       [IDS.restA, IDS.userRestA]
     );
 
-    const { server } = createApp({
+    process.env.ADMIN_API_KEY = "test-p23-admin-key";
+    const { server, broadcastState } = createApp({
       disableRateLimit: true,
       tokenVerifier: async (t) => ACTORS[t] ?? null,
     });
@@ -179,6 +182,8 @@ describe("007 Phase 2 — Student-Courier Backend API (PG 17.12)", { skip: !DB_U
     const addr = server.address() as AddressInfo;
     srv = {
       url: `http://127.0.0.1:${addr.port}`,
+      wsUrl: `ws://127.0.0.1:${addr.port}`,
+      broadcastState,
       close: () => new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve()))),
     };
 
@@ -199,6 +204,8 @@ describe("007 Phase 2 — Student-Courier Backend API (PG 17.12)", { skip: !DB_U
   });
 
   after(async () => {
+    if (prevAdminApiKey === undefined) delete process.env.ADMIN_API_KEY;
+    else process.env.ADMIN_API_KEY = prevAdminApiKey;
     if (srv) await srv.close();
     await closeDbPool();
   });
@@ -553,5 +560,44 @@ describe("007 Phase 2 — Student-Courier Backend API (PG 17.12)", { skip: !DB_U
        )`
     );
     assert.equal(logs.rows.length, 5);
+  });
+
+  it("5. P2-3: Admin API key UUID guard on /api/couriers/me & /ws/dashboard revocation on deactivation/role change", async () => {
+    // x-admin-api-key has non-UUID authUserId ("server-admin-key") -> must return 200, never 400 (22P02)
+    const adminMe = await req(srv.url, "/api/couriers/me", {
+      headers: { "x-admin-api-key": "test-p23-admin-key" },
+    });
+    assert.equal(adminMe.status, 200);
+    assert.equal(adminMe.body.status, "not_applied");
+    assert.equal(adminMe.body.courier, null);
+
+    const openWsAndAwaitFirst = (token: string) =>
+      new Promise<WebSocket>((resolve, reject) => {
+        const ws = new WebSocket(`${srv.wsUrl}/ws/dashboard?token=${token}`);
+        ws.once("message", () => resolve(ws));
+        ws.once("error", reject);
+      });
+
+    // 1) Deactivated user's active dashboard WS is closed with 4003 on next broadcast
+    const wsDeact = await openWsAndAwaitFirst("tok-sc");
+    let extraMsgDeact = 0;
+    wsDeact.on("message", () => { extraMsgDeact += 1; });
+    const closeDeact = new Promise<number>((resolve) => wsDeact.once("close", (code) => resolve(code)));
+    await pool.query(`UPDATE public.users SET is_active = FALSE WHERE id = $1`, [IDS.userStudC]);
+    srv.broadcastState();
+    assert.equal(await closeDeact, 4003);
+    assert.equal(extraMsgDeact, 0);
+    await pool.query(`UPDATE public.users SET is_active = TRUE WHERE id = $1`, [IDS.userStudC]);
+
+    // 2) Role-changed user's active dashboard WS is closed with 4003 on next broadcast
+    const wsRole = await openWsAndAwaitFirst("tok-sc");
+    let extraMsgRole = 0;
+    wsRole.on("message", () => { extraMsgRole += 1; });
+    const closeRole = new Promise<number>((resolve) => wsRole.once("close", (code) => resolve(code)));
+    await pool.query(`UPDATE public.users SET role = 'restaurant'::public.user_role WHERE id = $1`, [IDS.userStudC]);
+    srv.broadcastState();
+    assert.equal(await closeRole, 4003);
+    assert.equal(extraMsgRole, 0);
+    await pool.query(`UPDATE public.users SET role = 'student'::public.user_role WHERE id = $1`, [IDS.userStudC]);
   });
 });

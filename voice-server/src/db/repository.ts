@@ -1542,6 +1542,19 @@ export class PgMarketplaceRepository {
   async getMyCourierState(actor: AuthActor) {
     const pool = getDbPool();
     if (!pool) throw new HttpError(503, "DB_UNAVAILABLE", "Database unavailable");
+    const requirements = {
+      verifiedStudentRequired: true,
+      minAgeYears: 18,
+      legalDeclarationRequired: true,
+    };
+    if (!actor.authUserId || !isUuid(actor.authUserId)) {
+      return {
+        status: "not_applied" as CourierLifecycleStatus,
+        eligibleToApply: false,
+        requirements,
+        courier: null,
+      };
+    }
     const has007 = await hasCourierEcosystemSchema(pool);
     const courierCols = has007 ? COURIER_SAFE_COLS_007 : COURIER_SAFE_COLS_PRE007;
     const [stRes, courRes] = await Promise.all([
@@ -1563,11 +1576,6 @@ export class PgMarketplaceRepository {
       ),
     ]);
     const verifiedStudent = stRes.rows[0]?.verification_state === "verified";
-    const requirements = {
-      verifiedStudentRequired: true,
-      minAgeYears: 18,
-      legalDeclarationRequired: true,
-    };
     if (courRes.rows.length === 0) {
       return {
         status: "not_applied" as CourierLifecycleStatus,
