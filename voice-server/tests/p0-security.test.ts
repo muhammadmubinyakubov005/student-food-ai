@@ -159,6 +159,14 @@ describe("P0 Security Hardening Suite", () => {
     // Rollback must NOT re-grant broad SELECT on public.orders
     assert.doesNotMatch(rb, /^\s*GRANT\s+SELECT\s+ON\s+public\.orders/im);
 
+    // 001 must NOT use DROP TRIGGER (uses fail-closed pg_trigger inspection instead)
+    const mig001 = fs.readFileSync(
+      path.join(repoRoot, "supabase/migrations/001_core_schema.sql"),
+      "utf8"
+    );
+    assert.doesNotMatch(mig001, /\bDROP\s+TRIGGER\b/i);
+    assert.match(mig001, /\bFROM\s+pg_trigger\b/i);
+
     // 004 must NOT add public.orders to supabase_realtime (PIN WAL leak prevention)
     const mig004 = fs.readFileSync(
       path.join(repoRoot, "supabase/migrations/004_realtime_and_auth.sql"),

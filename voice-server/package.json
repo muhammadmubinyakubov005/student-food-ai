@@ -10,6 +10,7 @@
     "build": "tsc",
     "test": "tsx --test tests/p0-security.test.ts",
     "test:p1": "tsx --test tests/p1-database.test.ts",
+    "test:001-pg17": "tsx --test tests/001-core-schema-pg17.test.ts",
     "test:all": "tsx --test tests/*.test.ts",
     "start": "node dist/server.js"
   },
