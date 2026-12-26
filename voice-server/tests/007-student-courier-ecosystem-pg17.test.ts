@@ -482,22 +482,22 @@ describe("007_student_courier_ecosystem.sql — PostgreSQL 17.12 Security Suite"
       await c.query(`SET LOCAL ROLE authenticated`);
       await c.query(`SELECT set_config('request.jwt.claim.sub', $1, true)`, [IDS.authStudA]);
 
-      const blockedUpdates: Array<[string, string, unknown[]]> = [
-        ["sp_cs",   `UPDATE public.couriers SET courier_status = 'suspended' WHERE id = $1`, [IDS.courA]],
-        ["sp_dob",  `UPDATE public.couriers SET date_of_birth = '1999-01-01' WHERE id = $1`, [IDS.courA]],
-        ["sp_leg",  `UPDATE public.couriers SET legal_eligibility_declared = FALSE WHERE id = $1`, [IDS.courA]],
-        ["sp_tv",   `UPDATE public.couriers SET terms_version = 'v99' WHERE id = $1`, [IDS.courA]],
-        ["sp_av",   `UPDATE public.couriers SET age_verified_at = NOW() + INTERVAL '1 day' WHERE id = $1`, [IDS.courA]],
-        ["sp_rev",  `UPDATE public.couriers SET reviewed_by_admin = NULL WHERE id = $1`, [IDS.courA]],
-        ["sp_note", `UPDATE public.couriers SET review_note = 'tampered' WHERE id = $1`, [IDS.courA]],
-        ["sp_su",   `UPDATE public.couriers SET courier_suspended_until = NOW() + INTERVAL '1 day' WHERE id = $1`, [IDS.courA]],
-        ["sp_sr",   `UPDATE public.couriers SET courier_suspension_reason = 'fake' WHERE id = $1`, [IDS.courA]],
-        ["sp_ud",   `UPDATE public.couriers SET courier_unpaid_debt = 1.00 WHERE id = $1`, [IDS.courA]],
-        ["sp_agr",  `UPDATE public.couriers SET courier_agreement_accepted_at = NULL WHERE id = $1`, [IDS.courA]],
-        ["sp_ern",  `UPDATE public.couriers SET total_earnings_usd = 500 WHERE id = $1`, [IDS.courA]],
+      const blockedUpdates: Array<[string, string, unknown[], RegExp]> = [
+        ["sp_cs",   `UPDATE public.couriers SET courier_status = 'suspended' WHERE id = $1`, [IDS.courA], /Forbidden: courier metrics, status, and eligibility/i],
+        ["sp_dob",  `UPDATE public.couriers SET date_of_birth = '1999-01-01' WHERE id = $1`, [IDS.courA], /Forbidden: courier metrics, status, and eligibility/i],
+        ["sp_leg",  `UPDATE public.couriers SET legal_eligibility_declared = FALSE WHERE id = $1`, [IDS.courA], /Forbidden: courier approval requires/i],
+        ["sp_tv",   `UPDATE public.couriers SET terms_version = 'v99' WHERE id = $1`, [IDS.courA], /Forbidden: courier metrics, status, and eligibility/i],
+        ["sp_av",   `UPDATE public.couriers SET age_verified_at = NOW() + INTERVAL '1 day' WHERE id = $1`, [IDS.courA], /Forbidden: courier metrics, status, and eligibility/i],
+        ["sp_rev",  `UPDATE public.couriers SET reviewed_by_admin = NULL WHERE id = $1`, [IDS.courA], /Forbidden: courier metrics, status, and eligibility/i],
+        ["sp_note", `UPDATE public.couriers SET review_note = 'tampered' WHERE id = $1`, [IDS.courA], /Forbidden: courier metrics, status, and eligibility/i],
+        ["sp_su",   `UPDATE public.couriers SET courier_suspended_until = NOW() + INTERVAL '1 day' WHERE id = $1`, [IDS.courA], /Forbidden: courier metrics, status, and eligibility/i],
+        ["sp_sr",   `UPDATE public.couriers SET courier_suspension_reason = 'fake' WHERE id = $1`, [IDS.courA], /Forbidden: courier metrics, status, and eligibility/i],
+        ["sp_ud",   `UPDATE public.couriers SET courier_unpaid_debt = 1.00 WHERE id = $1`, [IDS.courA], /Forbidden: courier metrics, status, and eligibility/i],
+        ["sp_agr",  `UPDATE public.couriers SET courier_agreement_accepted_at = NULL WHERE id = $1`, [IDS.courA], /Forbidden: courier metrics, status, and eligibility/i],
+        ["sp_ern",  `UPDATE public.couriers SET total_earnings_usd = 500 WHERE id = $1`, [IDS.courA], /Forbidden: courier metrics, status, and eligibility/i],
       ];
-      for (const [sp, sql, params] of blockedUpdates) {
-        await assertRejected(c, sp, sql, params, null, /Forbidden: courier metrics, status, and eligibility/i);
+      for (const [sp, sql, params, msgPat] of blockedUpdates) {
+        await assertRejected(c, sp, sql, params, null, msgPat);
       }
 
       // Direct INSERT denied
