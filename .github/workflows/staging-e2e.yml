@@ -1,0 +1,57 @@
+name: Staging Real Supabase Auth JWT E2E (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Execution mode (e2e | orphan_cleanup_dry_run | orphan_cleanup_execute)"
+        required: true
+        default: "e2e"
+        type: choice
+        options:
+          - e2e
+          - orphan_cleanup_dry_run
+          - orphan_cleanup_execute
+      expected_staging_ref:
+        description: "Allowlisted Staging Supabase project ref (must match STAGING_SUPABASE_URL)"
+        required: true
+        default: "alblimtvvijkaimofrxm"
+        type: string
+      confirm_orphan_delete:
+        description: "Explicit confirmation required only for orphan_cleanup_execute mode"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: staging-e2e
+  cancel-in-progress: false
+
+jobs:
+  staging-jwt-e2e:
+    name: Controlled Staging Real JWT E2E
+    runs-on: ubuntu-latest
+    environment: staging-e2e
+    defaults:
+      run:
+        working-directory: voice-server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install
+      - run: npm run typecheck
+      - name: Run Controlled Staging JWT E2E
+        env:
+          STAGING_SUPABASE_URL: ${{ secrets.STAGING_SUPABASE_URL }}
+          STAGING_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.STAGING_SUPABASE_PUBLISHABLE_KEY }}
+          STAGING_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.STAGING_SUPABASE_SERVICE_ROLE_KEY }}
+          E2E_EXPIRED_JWT: ${{ secrets.STAGING_E2E_EXPIRED_JWT }}
+          EXPECTED_STAGING_PROJECT_REF: ${{ inputs.expected_staging_ref }}
+          E2E_MODE: ${{ inputs.mode }}
+          E2E_CONFIRM_ORPHAN_DELETE: ${{ inputs.confirm_orphan_delete }}
+        run: npx tsx --test tests/staging-jwt-e2e.test.ts
