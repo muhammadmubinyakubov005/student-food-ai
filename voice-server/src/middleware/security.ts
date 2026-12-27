@@ -148,25 +148,52 @@ export async function verifySupabaseJwt(
     const authUserId = String(userJson.id ?? "").trim();
     if (!authUserId) return null;
 
+    let profileLookupSucceeded = false;
+
     // Prefer direct PostgreSQL lookup when DATABASE_URL is configured
     if (isPgConfigured()) {
-      const pgActor = await pgRepo.resolveActorByAuthUid(authUserId);
+      let pgActor: AuthActor | null;
+      try {
+        pgActor = await pgRepo.resolveActorByAuthUid(authUserId);
+      } catch (err) {
+        if (err instanceof AuthProviderUnavailableError) throw err;
+        throw new AuthProviderUnavailableError("User profile lookup unavailable.");
+      }
+      profileLookupSucceeded = true;
       if (pgActor) return pgActor;
     }
 
     const sbAdmin = getSupabaseAdmin();
     if (sbAdmin) {
-      const { data: profile, error } = await sbAdmin
-        .from("users")
-        .select("id, role, is_active, email, full_name")
-        .eq("auth_user_id", authUserId)
-        .maybeSingle();
-
-      if (error) {
-        console.warn(`[Auth] public.users lookup failed for ${authUserId}: ${error.message}`);
+      let profile: {
+        id: unknown;
+        role?: unknown;
+        is_active?: unknown;
+        email?: unknown;
+        full_name?: unknown;
+      } | null = null;
+      let lookupError: { message?: string } | null = null;
+      try {
+        const res = await sbAdmin
+          .from("users")
+          .select("id, role, is_active, email, full_name")
+          .eq("auth_user_id", authUserId)
+          .maybeSingle();
+        profile = res.data;
+        lookupError = res.error;
+      } catch (err) {
+        if (err instanceof AuthProviderUnavailableError) throw err;
         throw new AuthProviderUnavailableError("User profile lookup unavailable.");
       }
 
+      if (lookupError) {
+        console.warn(
+          `[Auth] public.users lookup failed for ${authUserId}: ${lookupError.message ?? "unknown error"}`
+        );
+        throw new AuthProviderUnavailableError("User profile lookup unavailable.");
+      }
+
+      profileLookupSucceeded = true;
       if (profile) {
         const rawRole = String(profile.role ?? "student").toLowerCase() as AuthRole;
         const safeRole: AuthRole = VALID_ROLES.has(rawRole) ? rawRole : "student";
@@ -183,7 +210,12 @@ export async function verifySupabaseJwt(
       }
     }
 
-    // Authenticated user without a public.users row yet defaults strictly to "student"
+    // Fail-closed: NEVER synthesize an active student actor if no profile provider was queried
+    if (!profileLookupSucceeded) {
+      throw new AuthProviderUnavailableError("User profile lookup provider is not configured.");
+    }
+
+    // Authenticated user without a public.users row yet (verified by provider lookup) defaults strictly to "student"
     return {
       authenticated: true,
       authUserId,

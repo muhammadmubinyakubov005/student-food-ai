@@ -1134,9 +1134,9 @@ describe("SHAVQ — Controlled Staging Real Supabase Auth JWT E2E (12 Scenarios)
     });
     assert.equal(privPatch.status, 403);
 
-    const okPatch = await userRest<Array<{ is_online: boolean }>>(
+    const okPatch = await userRest<Array<{ id: string; is_online: boolean }>>(
       cfg,
-      `couriers?id=eq.${fixtures.courierId}`,
+      `couriers?id=eq.${fixtures.courierId}&select=id,is_online`,
       {
         method: "PATCH",
         jwt: courierJwt,

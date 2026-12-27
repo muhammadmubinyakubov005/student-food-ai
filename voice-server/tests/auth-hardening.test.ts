@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
+import type { Pool } from "pg";
 import { WebSocket } from "ws";
 import { createApp } from "../src/app.js";
+import { setDbPoolForTest } from "../src/db/pool.js";
+import { getSupabaseAdmin } from "../src/supabaseClient.js";
 import {
   AuthActor,
   AuthProviderUnavailableError,
@@ -413,5 +416,218 @@ describe("TASK 021 — Backend Auth Hardening (F-20-1, F-20-2, F-20-3)", () => {
     assert.equal(safeDiag.includes(fakeSecretKey), false);
     assert.equal(safeDiag.includes("sb_publishable_ABC1234567890"), false);
     assert.equal(safeDiag.includes("[REDACTED]"), true);
+  });
+
+  it("13. TASK 087: Dynamic Supabase admin config, cache invalidation, and fail-closed profile lookup (503)", async () => {
+    type ProfileStubMode = "inactive" | "admin" | "empty" | "error500";
+    let profileMode: ProfileStubMode = "empty";
+    const stubAuthUid = "11111111-1111-4111-8111-111111111111";
+
+    const stubSupabase = http.createServer((req, res) => {
+      const pathname = (req.url ?? "").split("?")[0];
+      if (pathname === "/auth/v1/user") {
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/json");
+        res.end(
+          JSON.stringify({
+            id: stubAuthUid,
+            email: "user@shavq.invalid",
+            user_metadata: { full_name: "Stub User" },
+          })
+        );
+        return;
+      }
+
+      if (pathname === "/rest/v1/users") {
+        res.setHeader("Content-Type", "application/json");
+        if (profileMode === "error500") {
+          res.statusCode = 500;
+          res.end(JSON.stringify({ message: "simulated supabase lookup failure" }));
+          return;
+        }
+        const wantsObject = String(req.headers.accept ?? "").includes(
+          "vnd.pgrst.object+json"
+        );
+        if (profileMode === "empty") {
+          if (wantsObject) {
+            res.statusCode = 406;
+            res.end(
+              JSON.stringify({
+                code: "PGRST116",
+                details: "The result contains 0 rows",
+                hint: null,
+                message: "JSON object requested, multiple (or no) rows returned",
+              })
+            );
+          } else {
+            res.statusCode = 200;
+            res.end(JSON.stringify([]));
+          }
+          return;
+        }
+        const row =
+          profileMode === "inactive"
+            ? {
+                id: "21111111-1111-4111-8111-111111111101",
+                role: "student",
+                is_active: false,
+                email: "inactive@shavq.invalid",
+                full_name: "Inactive User",
+              }
+            : {
+                id: "21111111-1111-4111-8111-111111111102",
+                role: "admin",
+                is_active: true,
+                email: "admin@shavq.invalid",
+                full_name: "Real DB Admin",
+              };
+        res.statusCode = 200;
+        res.end(JSON.stringify(wantsObject ? row : [row]));
+        return;
+      }
+
+      res.statusCode = 404;
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => stubSupabase.listen(0, "127.0.0.1", () => resolve()));
+    const stubPort = (stubSupabase.address() as AddressInfo).port;
+    const stubUrl = `http://127.0.0.1:${stubPort}`;
+
+    const prevUrl = process.env.SUPABASE_URL;
+    const prevPubKey = process.env.SUPABASE_PUBLISHABLE_KEY;
+    const prevServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const prevDatabaseUrl = process.env.DATABASE_URL;
+
+    try {
+      // 1) Dynamic environment loading & cache invalidation in getSupabaseAdmin()
+      delete process.env.DATABASE_URL;
+      setDbPoolForTest(null);
+      process.env.SUPABASE_URL = "";
+      process.env.SUPABASE_SERVICE_ROLE_KEY = "";
+      assert.equal(getSupabaseAdmin(), null);
+
+      process.env.SUPABASE_URL = stubUrl;
+      process.env.SUPABASE_SERVICE_ROLE_KEY = "sb_secret_test_key_alpha_123456";
+      const clientA = getSupabaseAdmin();
+      assert.ok(clientA, "Dynamic SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY must create client");
+      assert.equal(getSupabaseAdmin(), clientA, "Unchanged URL/key must reuse cached client");
+
+      process.env.SUPABASE_SERVICE_ROLE_KEY = "sb_secret_test_key_beta_654321";
+      const clientB = getSupabaseAdmin();
+      assert.ok(clientB);
+      assert.notEqual(clientB, clientA, "Changing service role key must invalidate cache");
+
+      process.env.SUPABASE_URL = `http://localhost:${stubPort}`;
+      const clientC = getSupabaseAdmin();
+      assert.ok(clientC);
+      assert.notEqual(clientC, clientB, "Changing SUPABASE_URL must invalidate cache");
+
+      // Incomplete config returns null and clears cache
+      process.env.SUPABASE_URL = stubUrl;
+      process.env.SUPABASE_SERVICE_ROLE_KEY = "";
+      assert.equal(getSupabaseAdmin(), null);
+
+      // 2) Missing profile provider (no PG, no Supabase Admin) => 503 fail-closed
+      process.env.SUPABASE_PUBLISHABLE_KEY = "test-publishable-key";
+      await assert.rejects(
+        () => verifySupabaseJwt("valid-jwt-no-provider", 500),
+        AuthProviderUnavailableError
+      );
+
+      // Protected routes /api/auth/me and /api/auth/ws-ticket MUST return 503 (never 200/201)
+      setTokenVerifierForTest(null);
+      const meNoProv = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Authorization: "Bearer valid-jwt-no-provider" },
+      });
+      assert.equal(meNoProv.status, 503);
+      const meNoProvBody = (await meNoProv.json()) as { code?: string };
+      assert.equal(meNoProvBody.code, "AUTH_PROVIDER_UNAVAILABLE");
+
+      const wsNoProv = await fetch(`${baseUrl}/api/auth/ws-ticket`, {
+        method: "POST",
+        headers: { Authorization: "Bearer valid-jwt-no-provider" },
+      });
+      assert.equal(wsNoProv.status, 503);
+      const wsNoProvBody = (await wsNoProv.json()) as { code?: string };
+      assert.equal(wsNoProvBody.code, "AUTH_PROVIDER_UNAVAILABLE");
+
+      // 3) PostgreSQL lookup failure => normalized to AuthProviderUnavailableError (503, not 401)
+      const failingPool = {
+        query: async () => {
+          throw new Error("ECONNREFUSED");
+        },
+      } as unknown as Pool;
+      setDbPoolForTest(failingPool);
+      await assert.rejects(
+        () => verifySupabaseJwt("valid-jwt-pg-fail", 500),
+        AuthProviderUnavailableError
+      );
+      const mePgFail = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Authorization: "Bearer valid-jwt-pg-fail" },
+      });
+      assert.equal(mePgFail.status, 503);
+      setDbPoolForTest(null);
+
+      // 4) Supabase Admin lookup failure => AuthProviderUnavailableError (503)
+      process.env.SUPABASE_SERVICE_ROLE_KEY = "sb_secret_test_key_live_stub";
+      profileMode = "error500";
+      await assert.rejects(
+        () => verifySupabaseJwt("valid-jwt-sb-fail", 500),
+        AuthProviderUnavailableError
+      );
+      const meSbFail = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Authorization: "Bearer valid-jwt-sb-fail" },
+      });
+      assert.equal(meSbFail.status, 503);
+
+      // 5) Inactive user remains inactive (403 on /api/auth/me and /api/auth/ws-ticket)
+      profileMode = "inactive";
+      const inactiveActor = await verifySupabaseJwt("valid-jwt-inactive", 500);
+      assert.ok(inactiveActor);
+      assert.equal(inactiveActor.isActive, false);
+      const meInactive = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Authorization: "Bearer valid-jwt-inactive" },
+      });
+      assert.equal(meInactive.status, 403);
+      const wsInactive = await fetch(`${baseUrl}/api/auth/ws-ticket`, {
+        method: "POST",
+        headers: { Authorization: "Bearer valid-jwt-inactive" },
+      });
+      assert.equal(wsInactive.status, 403);
+
+      // 6) Admin role remains admin (200 on /api/admin/audit-logs)
+      profileMode = "admin";
+      const adminActor = await verifySupabaseJwt("valid-jwt-admin", 500);
+      assert.ok(adminActor);
+      assert.equal(adminActor.role, "admin");
+      assert.equal(adminActor.isActive, true);
+      const adminResp = await fetch(`${baseUrl}/api/admin/audit-logs`, {
+        headers: { Authorization: "Bearer valid-jwt-admin" },
+      });
+      assert.equal(adminResp.status, 200);
+
+      // 7) Missing profile row defaults to student ONLY after successful provider lookup
+      profileMode = "empty";
+      const newStudentActor = await verifySupabaseJwt("valid-jwt-new-user", 500);
+      assert.ok(newStudentActor);
+      assert.equal(newStudentActor.role, "student");
+      assert.equal(newStudentActor.isActive, true);
+      assert.equal(newStudentActor.authUserId, stubAuthUid);
+    } finally {
+      setDbPoolForTest(null);
+      setTokenVerifierForTest(async (t) => MOCK_ACTORS[t] ?? null);
+      if (prevUrl === undefined) delete process.env.SUPABASE_URL;
+      else process.env.SUPABASE_URL = prevUrl;
+      if (prevPubKey === undefined) delete process.env.SUPABASE_PUBLISHABLE_KEY;
+      else process.env.SUPABASE_PUBLISHABLE_KEY = prevPubKey;
+      if (prevServiceKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      else process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceKey;
+      if (prevDatabaseUrl === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = prevDatabaseUrl;
+      getSupabaseAdmin(); // Reset cache to restored env
+      stubSupabase.closeAllConnections?.();
+      await new Promise<void>((resolve) => stubSupabase.close(() => resolve()));
+    }
   });
 });
