@@ -823,6 +823,8 @@ describe("SHAVQ — Controlled Staging Real Supabase Auth JWT E2E (12 Scenarios)
         date_of_birth: "2000-01-15",
         age_verified_at: new Date().toISOString(),
         legal_eligibility_declared: true,
+        // Synthetic test fixture timestamp only; does not represent real user consent.
+        courier_agreement_accepted_at: new Date().toISOString(),
         review_note: "Internal admin note (must never be selectable by courier)",
         is_online: false,
       },
@@ -1144,7 +1146,13 @@ describe("SHAVQ — Controlled Staging Real Supabase Auth JWT E2E (12 Scenarios)
         body: { is_online: true },
       }
     );
-    assert.equal(okPatch.status, 200);
+    assert.equal(
+      okPatch.status,
+      200,
+      `Expected HTTP 200 for courier is_online PATCH, got ${okPatch.status} (${extractSafeSupabaseError(
+        JSON.stringify(okPatch.data ?? {})
+      )})`
+    );
     assert.equal(okPatch.data?.[0]?.is_online, true);
   });
 
