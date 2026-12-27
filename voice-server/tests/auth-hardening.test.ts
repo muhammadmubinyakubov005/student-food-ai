@@ -15,6 +15,10 @@ import {
   verifySupabaseJwt,
   WsTicketCapacityError,
 } from "../src/middleware/security.js";
+import {
+  buildAdminHeaders,
+  extractSafeSupabaseError,
+} from "./staging-jwt-e2e.test.js";
 
 const MOCK_ACTORS: Record<string, AuthActor> = {
   "tok-student": {
@@ -358,5 +362,56 @@ describe("TASK 021 — Backend Auth Hardening (F-20-1, F-20-2, F-20-3)", () => {
       stubAuth.closeAllConnections?.();
       await new Promise<void>((resolve) => stubAuth.close(() => resolve()));
     }
+  });
+
+  it("12. TASK 073: Auth Admin key compatibility (legacy JWT vs sb_secret_ vs publishable/unknown) & safe 403 diagnostics", () => {
+    // 1) Legacy JWT format -> sends BOTH apikey and Authorization: Bearer
+    const fakeLegacyJwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.sig123";
+    const legacyHeaders = buildAdminHeaders(fakeLegacyJwt, { "Content-Type": "application/json" });
+    assert.equal(legacyHeaders.apikey, fakeLegacyJwt);
+    assert.equal(legacyHeaders.Authorization, `Bearer ${fakeLegacyJwt}`);
+    assert.equal(legacyHeaders["Content-Type"], "application/json");
+
+    // 2) New sb_secret_ format -> sends ONLY apikey (NEVER Authorization: Bearer)
+    const fakeSecretKey = "sb_secret_TestKeyValue1234567890abcdef";
+    const secretHeaders = buildAdminHeaders(fakeSecretKey);
+    assert.equal(secretHeaders.apikey, fakeSecretKey);
+    assert.equal("Authorization" in secretHeaders, false);
+
+    // 3) sb_publishable_ & unknown/empty formats -> fail-closed rejection
+    assert.throws(
+      () => buildAdminHeaders("sb_publishable_NotAllowedForAdmin123456"),
+      /publishable key/i
+    );
+    assert.throws(() => buildAdminHeaders(""), /empty/i);
+    assert.throws(() => buildAdminHeaders("random-unknown-format"), /Unsupported Admin key format/i);
+
+    // 4) HTTP 403 safe diagnostics extracts ONLY allowlisted fields and caps msg at 120 chars
+    const longMsg = "User not allowed " + "x".repeat(200);
+    const diag403 = extractSafeSupabaseError(
+      JSON.stringify({
+        code: 403,
+        error_code: "not_admin",
+        msg: longMsg,
+        raw_internal_debug: "SHOULD_NOT_APPEAR",
+      })
+    );
+    assert.equal(diag403.includes("error_code=not_admin"), true);
+    assert.equal(diag403.includes("code=403"), true);
+    assert.equal(diag403.includes("SHOULD_NOT_APPEAR"), false);
+    const msgPart = diag403.split("msg=")[1] ?? "";
+    assert.ok(msgPart.length <= 120, `Expected msg <= 120 chars, got ${msgPart.length}`);
+    assert.equal(extractSafeSupabaseError("<html>403 Forbidden</html>"), "non_json_error");
+
+    // 5) Secret/JWT/token leakage prevention inside error messages
+    const leakyPayload = JSON.stringify({
+      error_code: "bad_jwt",
+      message: `Rejected Bearer ${fakeLegacyJwt} and ${fakeSecretKey} and sb_publishable_ABC1234567890`,
+    });
+    const safeDiag = extractSafeSupabaseError(leakyPayload);
+    assert.equal(safeDiag.includes(fakeLegacyJwt), false);
+    assert.equal(safeDiag.includes(fakeSecretKey), false);
+    assert.equal(safeDiag.includes("sb_publishable_ABC1234567890"), false);
+    assert.equal(safeDiag.includes("[REDACTED]"), true);
   });
 });

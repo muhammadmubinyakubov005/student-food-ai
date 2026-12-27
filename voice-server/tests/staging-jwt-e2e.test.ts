@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import path from "node:path";
 import { after, before, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
 import { createApp } from "../src/app.js";
 import {
@@ -133,6 +135,103 @@ function makeRunEmail(runId: string, roleKey: EphemeralUser["roleKey"]): string 
   return email;
 }
 
+const JWT_SEGMENT_REGEX = /^[A-Za-z0-9_-]+$/;
+const SECRET_REDACTION_PATTERNS: RegExp[] = [
+  /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?/g,
+  /sb_secret_[A-Za-z0-9_-]+/g,
+  /sb_publishable_[A-Za-z0-9_-]+/g,
+  /Bearer\s+[A-Za-z0-9._~+/-]+=*/gi,
+];
+
+function redactSensitiveText(input: string): string {
+  let out = input;
+  for (const pattern of SECRET_REDACTION_PATTERNS) {
+    out = out.replace(pattern, "[REDACTED]");
+  }
+  return out;
+}
+
+/**
+ * Builds Admin API headers based on key format (syntactic format check ONLY —
+ * does NOT prove that a JWT holds service_role privileges; Supabase enforces authz).
+ * - `sb_secret_...`: sends ONLY `apikey` (not a JWT; never sent in `Authorization: Bearer`).
+ * - Legacy JWT (`a.b.c`): sends `apikey` + `Authorization: Bearer`.
+ * - `sb_publishable_...` or unknown formats: fail-closed rejection.
+ */
+export function buildAdminHeaders(
+  serviceRoleKey: string,
+  extra?: Record<string, string>
+): Record<string, string> {
+  const key = serviceRoleKey.trim();
+  if (!key) {
+    throw new Error("Admin key is empty.");
+  }
+  if (key.startsWith("sb_publishable_")) {
+    throw new Error(
+      "Invalid Admin key format: publishable key cannot be used for Admin operations."
+    );
+  }
+  if (key.startsWith("sb_secret_")) {
+    if (key.length < 20) {
+      throw new Error("Invalid sb_secret_ key format.");
+    }
+    return {
+      apikey: key,
+      ...(extra ?? {}),
+    };
+  }
+  const parts = key.split(".");
+  if (parts.length === 3 && parts.every((p) => p.length > 0 && JWT_SEGMENT_REGEX.test(p))) {
+    return {
+      Authorization: `Bearer ${key}`,
+      apikey: key,
+      ...(extra ?? {}),
+    };
+  }
+  throw new Error(
+    "Unsupported Admin key format: expected sb_secret_ or legacy JWT format."
+  );
+}
+
+/**
+ * Extracts ONLY non-sensitive allowlisted diagnostic fields (`error_code`, `code`, `msg`, `message`)
+ * from a Supabase error response body, redacting any JWT/secret/token substrings and capping
+ * message length at 120 characters. Never logs or returns full raw response bodies.
+ */
+export function extractSafeSupabaseError(rawText: string): string {
+  if (!rawText || !rawText.trim()) return "empty_error_body";
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return "non_json_error";
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return "non_object_error";
+  }
+  const obj = parsed as Record<string, unknown>;
+  const parts: string[] = [];
+
+  for (const field of ["error_code", "code"] as const) {
+    const val = obj[field];
+    if (typeof val === "string" || typeof val === "number") {
+      const safeVal = redactSensitiveText(String(val)).slice(0, 64);
+      if (safeVal) parts.push(`${field}=${safeVal}`);
+    }
+  }
+
+  for (const field of ["msg", "message"] as const) {
+    const val = obj[field];
+    if (typeof val === "string" && val.trim()) {
+      const safeVal = redactSensitiveText(val.trim()).slice(0, 120);
+      parts.push(`${field}=${safeVal}`);
+      break;
+    }
+  }
+
+  return parts.length > 0 ? parts.join(", ") : "unknown_error";
+}
+
 async function listAllAdminAuthUsers(
   cfg: StagingConfig
 ): Promise<Array<{ id: string; email?: string }>> {
@@ -143,14 +242,12 @@ async function listAllAdminAuthUsers(
       `${cfg.supabaseUrl}/auth/v1/admin/users?page=${page}&per_page=100`,
       {
         method: "GET",
-        headers: {
-          Authorization: `Bearer ${cfg.serviceRoleKey}`,
-          apikey: cfg.serviceRoleKey,
-        },
+        headers: buildAdminHeaders(cfg.serviceRoleKey),
       }
     );
     if (!resp.ok) {
-      throw new Error(`Auth Admin listUsers failed with HTTP ${resp.status}`);
+      const diag = extractSafeSupabaseError(await resp.text());
+      throw new Error(`Auth Admin listUsers failed with HTTP ${resp.status} (${diag})`);
     }
     const body = (await resp.json()) as {
       users?: Array<{ id: string; email?: string }>;
@@ -173,13 +270,11 @@ async function listAllAdminAuthUsers(
 async function deleteAuthUserById(cfg: StagingConfig, authUserId: string): Promise<void> {
   const resp = await fetch(`${cfg.supabaseUrl}/auth/v1/admin/users/${authUserId}`, {
     method: "DELETE",
-    headers: {
-      Authorization: `Bearer ${cfg.serviceRoleKey}`,
-      apikey: cfg.serviceRoleKey,
-    },
+    headers: buildAdminHeaders(cfg.serviceRoleKey),
   });
   if (!resp.ok && resp.status !== 404) {
-    throw new Error(`Auth Admin deleteUser failed with HTTP ${resp.status}`);
+    const diag = extractSafeSupabaseError(await resp.text());
+    throw new Error(`Auth Admin deleteUser failed with HTTP ${resp.status} (${diag})`);
   }
 }
 
@@ -188,12 +283,11 @@ async function adminRest<T>(
   path: string,
   options: { method: "GET" | "POST" | "PATCH" | "DELETE"; body?: unknown; prefer?: string }
 ): Promise<{ status: number; data: T | null }> {
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${cfg.serviceRoleKey}`,
-    apikey: cfg.serviceRoleKey,
+  const extra: Record<string, string> = {
     "Content-Type": "application/json",
   };
-  if (options.prefer) headers.Prefer = options.prefer;
+  if (options.prefer) extra.Prefer = options.prefer;
+  const headers = buildAdminHeaders(cfg.serviceRoleKey, extra);
 
   const resp = await fetch(`${cfg.supabaseUrl}/rest/v1/${path}`, {
     method: options.method,
@@ -263,11 +357,9 @@ async function createEphemeralAuthUserAndSignIn(
 
   const createResp = await fetch(`${cfg.supabaseUrl}/auth/v1/admin/users`, {
     method: "POST",
-    headers: {
-      Authorization: `Bearer ${cfg.serviceRoleKey}`,
-      apikey: cfg.serviceRoleKey,
+    headers: buildAdminHeaders(cfg.serviceRoleKey, {
       "Content-Type": "application/json",
-    },
+    }),
     body: JSON.stringify({
       email,
       password,
@@ -276,7 +368,10 @@ async function createEphemeralAuthUserAndSignIn(
     }),
   });
   if (!createResp.ok) {
-    throw new Error(`Auth Admin createUser failed for ${roleKey} with HTTP ${createResp.status}`);
+    const diag = extractSafeSupabaseError(await createResp.text());
+    throw new Error(
+      `Auth Admin createUser failed for ${roleKey} with HTTP ${createResp.status} (${diag})`
+    );
   }
   const created = (await createResp.json()) as { id?: string };
   const authUserId = String(created.id ?? "");
@@ -614,6 +709,11 @@ function connectWsAndAwaitFirstEvent(
   });
 }
 
+const isDirectE2eExecution =
+  process.argv[1] !== undefined &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isDirectE2eExecution) {
 describe("SHAVQ — Controlled Staging Real Supabase Auth JWT E2E (12 Scenarios)", () => {
   let cfg: StagingConfig;
   let runId = "";
@@ -1203,3 +1303,4 @@ describe("SHAVQ — Controlled Staging Real Supabase Auth JWT E2E (12 Scenarios)
     }
   });
 });
+}
