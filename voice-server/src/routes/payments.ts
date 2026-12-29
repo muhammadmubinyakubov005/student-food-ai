@@ -13,6 +13,15 @@ function timingSafeEqualStr(a: string, b: string): boolean {
   return crypto.timingSafeEqual(hA, hB);
 }
 
+function sendPaymentError(res: import("express").Response, err: unknown, fallback: string) {
+  if (err instanceof HttpError) {
+    res.status(err.statusCode).json({ error: err.message, code: err.code });
+    return;
+  }
+  // Never leak raw internal DB/driver error messages, SQL, stack traces, or secrets
+  res.status(500).json({ error: fallback, code: "INTERNAL_ERROR" });
+}
+
 export function createPaymentsRouter(broadcastState: () => void): Router {
   const router = Router();
 
@@ -32,11 +41,7 @@ export function createPaymentsRouter(broadcastState: () => void): Router {
         weeklyPayouts: store.getWeeklyPayouts(),
       });
     } catch (err) {
-      if (err instanceof HttpError) {
-        res.status(err.statusCode).json({ error: err.message, code: err.code });
-        return;
-      }
-      res.status(500).json({ error: err instanceof Error ? err.message : "Summary failed" });
+      sendPaymentError(res, err, "Could not load payments summary");
     }
   });
 
@@ -70,11 +75,7 @@ export function createPaymentsRouter(broadcastState: () => void): Router {
       broadcastState();
       res.json({ ...order, state: store.getSnapshotForActor(actor) });
     } catch (err) {
-      if (err instanceof HttpError) {
-        res.status(err.statusCode).json({ error: err.message, code: err.code });
-        return;
-      }
-      res.status(400).json({ error: err instanceof Error ? err.message : "Refund failed" });
+      sendPaymentError(res, err, "Refund failed");
     }
   });
 
@@ -100,11 +101,7 @@ export function createPaymentsRouter(broadcastState: () => void): Router {
       broadcastState();
       res.json({ payout, state: store.getSnapshotForActor(actor) });
     } catch (err) {
-      if (err instanceof HttpError) {
-        res.status(err.statusCode).json({ error: err.message, code: err.code });
-        return;
-      }
-      res.status(400).json({ error: err instanceof Error ? err.message : "Payout execution failed" });
+      sendPaymentError(res, err, "Payout execution failed");
     }
   });
 
@@ -184,12 +181,12 @@ export function createPaymentsRouter(broadcastState: () => void): Router {
         } catch (err) {
           const code =
             err instanceof HttpError && err.code === "AMOUNT_MISMATCH" ? -31001 : -31050;
-          res.status(err instanceof HttpError ? err.statusCode : 400).json({
+          res.status(err instanceof HttpError ? err.statusCode : 500).json({
             jsonrpc: "2.0",
             id: rpcId,
             error: {
               code,
-              message: err instanceof Error ? err.message : "Order check failed",
+              message: err instanceof HttpError ? err.message : "Order check failed",
             },
           });
           return;
@@ -222,12 +219,12 @@ export function createPaymentsRouter(broadcastState: () => void): Router {
         } catch (err) {
           const code =
             err instanceof HttpError && err.code === "AMOUNT_MISMATCH" ? -31001 : -31050;
-          res.status(err instanceof HttpError ? err.statusCode : 400).json({
+          res.status(err instanceof HttpError ? err.statusCode : 500).json({
             jsonrpc: "2.0",
             id: rpcId,
             error: {
               code,
-              message: err instanceof Error ? err.message : "Order check failed",
+              message: err instanceof HttpError ? err.message : "Order check failed",
             },
           });
           return;
@@ -290,10 +287,10 @@ export function createPaymentsRouter(broadcastState: () => void): Router {
         });
         return;
       } catch (err) {
-        res.status(err instanceof HttpError ? err.statusCode : 400).json({
+        res.status(err instanceof HttpError ? err.statusCode : 500).json({
           jsonrpc: "2.0",
           id: rpcId,
-          error: { code: -31008, message: err instanceof Error ? err.message : "Transaction error" },
+          error: { code: -31008, message: err instanceof HttpError ? err.message : "Transaction error" },
         });
         return;
       }
@@ -369,11 +366,11 @@ export function createPaymentsRouter(broadcastState: () => void): Router {
               : err instanceof HttpError && err.code === "ORDER_NOT_PAYABLE"
               ? -9
               : -2;
-          res.status(err instanceof HttpError ? err.statusCode : 400).json({
+          res.status(err instanceof HttpError ? err.statusCode : 500).json({
             click_trans_id: clickTransId,
             merchant_trans_id: merchantTransId,
             error: clickErr,
-            error_note: err instanceof Error ? err.message : "Order check failed",
+            error_note: err instanceof HttpError ? err.message : "Order check failed",
           });
           return;
         }
@@ -432,11 +429,11 @@ export function createPaymentsRouter(broadcastState: () => void): Router {
         error_note: "Success",
       });
     } catch (err) {
-      res.status(err instanceof HttpError ? err.statusCode : 400).json({
+      res.status(err instanceof HttpError ? err.statusCode : 500).json({
         click_trans_id: clickTransId,
         merchant_trans_id: merchantTransId,
         error: -2,
-        error_note: err instanceof Error ? err.message : "Click webhook failed",
+        error_note: err instanceof HttpError ? err.message : "Click webhook failed",
       });
     }
   });

@@ -80,6 +80,13 @@ export const config = {
     clickTestSecret: (process.env.CLICK_SECRET_KEY ?? process.env.CLICK_TEST_SECRET ?? "").trim(),
     clickEnforceSignature:
       (process.env.CLICK_ENFORCE_SIGNATURE ?? "").trim().toLowerCase() === "true",
+    manualCardNumber: (process.env.MANUAL_CARD_NUMBER ?? "").trim(),
+    manualCardHolder: (process.env.MANUAL_CARD_HOLDER ?? "SHAVQ PLATFORM").trim() || "SHAVQ PLATFORM",
+    manualCardBank: (process.env.MANUAL_CARD_BANK ?? "Uzcard / Humo").trim() || "Uzcard / Humo",
+    manualPaymentDeadlineMinutes: Math.max(
+      5,
+      Math.min(60, Number((process.env.MANUAL_PAYMENT_DEADLINE_MINUTES ?? "15").trim()) || 15)
+    ),
   },
 } as const;
 
@@ -134,4 +141,65 @@ export function getPaymentSecrets() {
     (process.env.CLICK_ENFORCE_SIGNATURE ?? "").trim().toLowerCase() === "true" ||
     Boolean(clickSecret);
   return { paymeKey, clickSecret, enforcePayme, enforceClick };
+}
+
+export function getManualCardConfig() {
+  const cardNumber = (process.env.MANUAL_CARD_NUMBER ?? config.payments.manualCardNumber).trim();
+  const cardHolder =
+    (process.env.MANUAL_CARD_HOLDER ?? config.payments.manualCardHolder).trim() || "SHAVQ PLATFORM";
+  const bankName =
+    (process.env.MANUAL_CARD_BANK ?? config.payments.manualCardBank).trim() || "Uzcard / Humo";
+  const rawMin = Number(
+    (process.env.MANUAL_PAYMENT_DEADLINE_MINUTES ?? String(config.payments.manualPaymentDeadlineMinutes)).trim()
+  );
+  const paymentDeadlineMinutes = Number.isFinite(rawMin)
+    ? Math.max(5, Math.min(60, Math.round(rawMin)))
+    : 15;
+  return {
+    cardNumber,
+    cardHolder,
+    bankName,
+    paymentDeadlineMinutes,
+    configured: Boolean(cardNumber),
+  };
+}
+
+export function getTelegramNotificationConfig() {
+  const enabled =
+    (process.env.TELEGRAM_NOTIFICATIONS_ENABLED ?? "").trim().toLowerCase() === "true";
+  const botToken = (process.env.TELEGRAM_BOT_TOKEN ?? "").trim();
+  const adminChatId = (process.env.TELEGRAM_ADMIN_CHAT_ID ?? "").trim();
+  const adminPanelUrl = (
+    process.env.ADMIN_PANEL_URL ?? "https://student-food-ai.vercel.app"
+  )
+    .trim()
+    .replace(/\/$/, "");
+  const rawTimeout = Number((process.env.TELEGRAM_HTTP_TIMEOUT_MS ?? "5000").trim());
+  const timeoutMs = Number.isFinite(rawTimeout)
+    ? Math.max(1_000, Math.min(15_000, Math.round(rawTimeout)))
+    : 5_000;
+  const rawPoll = Number((process.env.TELEGRAM_OUTBOX_POLL_MS ?? "10000").trim());
+  const pollIntervalMs = Number.isFinite(rawPoll)
+    ? Math.max(2_000, Math.min(60_000, Math.round(rawPoll)))
+    : 10_000;
+  const rawLease = Number((process.env.TELEGRAM_OUTBOX_LEASE_SEC ?? "60").trim());
+  const leaseSeconds = Number.isFinite(rawLease)
+    ? Math.max(15, Math.min(300, Math.round(rawLease)))
+    : 60;
+  const rawMax = Number((process.env.TELEGRAM_OUTBOX_MAX_ATTEMPTS ?? "5").trim());
+  const maxAttempts = Number.isFinite(rawMax)
+    ? Math.max(1, Math.min(10, Math.round(rawMax)))
+    : 5;
+
+  return {
+    enabled,
+    botToken,
+    adminChatId,
+    adminPanelUrl,
+    timeoutMs,
+    pollIntervalMs,
+    leaseSeconds,
+    maxAttempts,
+    isConfigured: Boolean(enabled && botToken && adminChatId),
+  };
 }

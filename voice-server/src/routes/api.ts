@@ -1,12 +1,14 @@
 import { Router } from "express";
-import { config, getCorsOrigins, getPaymentSecrets, isProductionEnv, isTwilioSignatureEnforced } from "../config.js";
+import { config, getCorsOrigins, getManualCardConfig, getPaymentSecrets, isProductionEnv, isTwilioSignatureEnforced } from "../config.js";
 import { HttpError, store } from "../store.js";
 import { isPgConfigured } from "../db/pool.js";
 import { pgRepo } from "../db/repository.js";
 import {
+  adminConfirmPaymentSchema,
   adminCourierReinstateSchema,
   adminCourierReviewSchema,
   adminCourierSuspendSchema,
+  adminRejectPaymentSchema,
   adminUpdateStudentIdSchema,
   courierApplySchema,
   courierBreachSchema,
@@ -57,7 +59,8 @@ function sendError(res: import("express").Response, err: unknown, fallback: stri
     res.status(err.statusCode).json({ error: err.message, code: err.code });
     return;
   }
-  res.status(400).json({ error: err instanceof Error ? err.message : fallback });
+  // Never leak raw internal DB/driver error messages or secrets to HTTP callers
+  res.status(500).json({ error: fallback, code: "INTERNAL_ERROR" });
 }
 
 export interface WsTicketRateLimitConfig {
@@ -733,6 +736,88 @@ export function createApiRouter(
       sendError(res, err, "Could not reset courier lock");
     }
   });
+
+  // --------------------------------------------------------------------------
+  // MANUAL CARD P2P PAYMENT INFO & ADMIN CONFIRM / REJECT / EXPIRE
+  // --------------------------------------------------------------------------
+  router.get(
+    "/api/payments/manual-card-info",
+    requireRoles("student", "courier", "admin"),
+    (_req, res) => {
+      const card = getManualCardConfig();
+      res.json({
+        configured: card.configured,
+        cardNumber: card.cardNumber,
+        cardHolder: card.cardHolder,
+        bankName: card.bankName,
+        paymentDeadlineMinutes: card.paymentDeadlineMinutes,
+      });
+    }
+  );
+
+  router.post(
+    "/api/admin/orders/:id/payment/confirm",
+    requireAdminAuth,
+    adminCourierWriteLimiter,
+    async (req, res) => {
+      const actor = await resolveActorFromRequest(req);
+      try {
+        if (!isPgConfigured()) {
+          res.status(503).json({ error: "DATABASE_URL required.", code: "DB_REQUIRED" });
+          return;
+        }
+        const orderId = String(req.params.id ?? "");
+        const parsed = parseWithZod(adminConfirmPaymentSchema, req.body ?? {});
+        const result = await pgRepo.confirmManualCardPayment(actor, orderId, parsed.note);
+        broadcastState();
+        res.status(200).json({ ...result, state: await snapshotFor(actor) });
+      } catch (err) {
+        sendError(res, err, "Could not confirm manual payment");
+      }
+    }
+  );
+
+  router.post(
+    "/api/admin/orders/:id/payment/reject",
+    requireAdminAuth,
+    adminCourierWriteLimiter,
+    async (req, res) => {
+      const actor = await resolveActorFromRequest(req);
+      try {
+        if (!isPgConfigured()) {
+          res.status(503).json({ error: "DATABASE_URL required.", code: "DB_REQUIRED" });
+          return;
+        }
+        const orderId = String(req.params.id ?? "");
+        const parsed = parseWithZod(adminRejectPaymentSchema, req.body ?? {});
+        const result = await pgRepo.rejectManualCardPayment(actor, orderId, parsed.reason);
+        broadcastState();
+        res.status(200).json({ ...result, state: await snapshotFor(actor) });
+      } catch (err) {
+        sendError(res, err, "Could not reject manual payment");
+      }
+    }
+  );
+
+  router.post(
+    "/api/admin/orders/payments/expire",
+    requireAdminAuth,
+    adminCourierWriteLimiter,
+    async (req, res) => {
+      try {
+        if (!isPgConfigured()) {
+          res.status(503).json({ error: "DATABASE_URL required.", code: "DB_REQUIRED" });
+          return;
+        }
+        const limit = Number(req.body?.limit ?? 50);
+        const result = await pgRepo.expirePendingManualPayments(Number.isFinite(limit) ? limit : 50);
+        if (result.expiredCount > 0) broadcastState();
+        res.status(200).json(result);
+      } catch (err) {
+        sendError(res, err, "Could not expire pending payments");
+      }
+    }
+  );
 
   // --------------------------------------------------------------------------
   // ADMIN CONTROLS (Fail-closed RBAC)

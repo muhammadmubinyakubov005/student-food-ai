@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type { PoolClient } from "pg";
 import { getDbPool, withTransaction } from "./pool.js";
+import { getManualCardConfig } from "../config.js";
 import { assertValidOrderTransition, OrderLifecycleStatus } from "./orderLifecycle.js";
 import {
   calculateDynamicPrice,
@@ -11,6 +12,13 @@ import { HttpError, ORDER_CANCEL_WINDOW_MS } from "../store.js";
 import type { AuthActor, AuthRole } from "../middleware/security.js";
 
 const VALID_ROLES = new Set<AuthRole>(["student", "courier", "restaurant", "admin"]);
+const PAYOUT_ELIGIBLE_PAYMENT_STATUSES = new Set(["held", "succeeded", "captured", "settled"]);
+const NON_REFUNDABLE_PAYMENT_STATUSES = new Set([
+  "pending_verification",
+  "rejected",
+  "expired",
+  "cancelled",
+]);
 
 const COURIER_SAFE_COLS_PRE007 = `
   c.id, c.user_id, c.student_id, c.is_online, c.transport_mode, c.current_zone,
@@ -37,6 +45,13 @@ function timingSafeEqualStr(a: string, b: string): boolean {
 
 function isUuid(val: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
+}
+
+export function maskPaymentRef(raw?: string | null): string | null {
+  const clean = (raw ?? "").trim();
+  if (!clean) return null;
+  if (clean.length <= 4) return "****";
+  return `****${clean.slice(-4)}`;
 }
 
 function cleanTags(raw: string[], removeHalal: boolean): { dietary: string[]; allergens: string[] } {
@@ -78,6 +93,13 @@ function mapPgError(err: unknown): never {
   if (pgErr?.code === "23505") {
     if (pgErr.constraint?.includes("student_id_code")) {
       throw new HttpError(409, "DUPLICATE_STUDENT_ID", "Bu Student ID allaqachon ro'yxatdan o'tgan.");
+    }
+    if (pgErr.constraint === "uq_orders_card_p2p_payment_ref_norm") {
+      throw new HttpError(
+        409,
+        "DUPLICATE_PAYMENT_REF",
+        "Bu to'lov cheki (payment_ref) allaqachon boshqa faol buyurtmada ishlatilgan."
+      );
     }
     throw new HttpError(409, "DUPLICATE_RECORD", "Bunday yozuv allaqachon mavjud.");
   }
@@ -149,6 +171,23 @@ async function hasCourierEcosystemSchema(q: {
      ) AS has007`
   );
   return Boolean(rows[0]?.has007);
+}
+
+async function hasManualPaymentSchema(q: {
+  query: <T extends Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<{ rows: T[] }>;
+}): Promise<boolean> {
+  const { rows } = await q.query<{ has009: boolean }>(
+    `SELECT (
+       to_regclass('public.notification_outbox') IS NOT NULL
+       AND EXISTS (
+         SELECT 1 FROM pg_attribute
+         WHERE attrelid = 'public.orders'::regclass
+           AND attname = 'payment_deadline_at'
+           AND NOT attisdropped
+       )
+     ) AS has009`
+  );
+  return Boolean(rows[0]?.has009);
 }
 
 export class PgMarketplaceRepository {
@@ -771,7 +810,13 @@ export class PgMarketplaceRepository {
       pool.query(`SELECT * FROM public.payouts ORDER BY created_at DESC LIMIT 50`),
     ]);
     const unsettledPendingUsd = payRes.rows
-      .filter((p) => p.status !== "refunded" && !p.payout_batch_id)
+      .filter(
+        (p) =>
+          p.status !== null &&
+          p.status !== undefined &&
+          PAYOUT_ELIGIBLE_PAYMENT_STATUSES.has(String(p.status)) &&
+          !p.payout_batch_id
+      )
       .reduce((acc, p) => acc + Math.max(0, Number(p.amount_usd) - Number(p.refunded_amount_usd ?? 0)), 0);
     return {
       payments: payRes.rows.map((p) => ({
@@ -839,6 +884,18 @@ export class PgMarketplaceRepository {
         const remaining = Math.round((gross - alreadyRefunded) * 100) / 100;
         if (remaining <= 0 || pay.status === "refunded") {
           throw new HttpError(409, "ALREADY_REFUNDED", "Bu buyurtma allaqachon to'liq qaytarilgan.");
+        }
+        const payStatus = String(pay.status ?? "");
+        if (
+          String(ord.status) === "pending_payment" ||
+          NON_REFUNDABLE_PAYMENT_STATUSES.has(payStatus) ||
+          !PAYOUT_ELIGIBLE_PAYMENT_STATUSES.has(payStatus)
+        ) {
+          throw new HttpError(
+            409,
+            "PAYMENT_NOT_REFUNDABLE",
+            "Tasdiqlanmagan, rad etilgan yoki muddati tugagan to'lovni qaytarib (refund) bo'lmaydi."
+          );
         }
 
         const refundAmt =
@@ -934,7 +991,8 @@ export class PgMarketplaceRepository {
         }>(
           `SELECT id, amount_usd, refunded_amount_usd
            FROM public.payments
-           WHERE status <> 'refunded' AND payout_batch_id IS NULL
+           WHERE status IN ('held', 'succeeded', 'captured', 'settled')
+             AND payout_batch_id IS NULL
            FOR UPDATE`
         );
         const totalNet = Math.round(
@@ -1118,6 +1176,13 @@ export class PgMarketplaceRepository {
           throw new HttpError(404, "ORDER_NOT_FOUND", `Buyurtma topilmadi: ${cleanOrderCode}`);
         }
         const ord = ordRes.rows[0];
+        if (String(ord.payment_method ?? "") !== provider) {
+          throw new HttpError(
+            409,
+            "PAYMENT_METHOD_MISMATCH",
+            `Webhook provider '${provider}' buyurtma to'lov usuliga mos kelmadi.`
+          );
+        }
         const expectedAmount = Number(ord.total_paid_usd);
         if (
           payload.amountUsd !== undefined &&
@@ -2788,9 +2853,30 @@ export class PgMarketplaceRepository {
         const suffix = crypto.randomBytes(4).toString("hex").toUpperCase();
         const orderCode = `SF-${crypto.randomInt(1000, 9999)}-${suffix.slice(0, 3)}`;
         const pickupQrCode = `QR-${orderCode}-${suffix}`;
-        const initialStatus: OrderLifecycleStatus =
-          input.fulfillmentMode === "student_delivery" ? "batched_for_courier" : "reserved";
-        const cancelDeadlineAt = new Date(nowMs + ORDER_CANCEL_WINDOW_MS).toISOString();
+        const has009 = await hasManualPaymentSchema(client);
+        const isManualCardFlow = input.paymentMethod === "card_p2p" && has009;
+        const cleanPaymentRef = (input.paymentRef ?? "").trim();
+
+        if (isManualCardFlow && cleanPaymentRef.length < 4) {
+          throw new HttpError(
+            400,
+            "PAYMENT_REF_REQUIRED",
+            "Karta orqali to'lov uchun to'lov cheki (paymentRef) kiritilishi shart."
+          );
+        }
+
+        const initialStatus: OrderLifecycleStatus = isManualCardFlow
+          ? "pending_payment"
+          : input.fulfillmentMode === "student_delivery"
+          ? "batched_for_courier"
+          : "reserved";
+        const deadlineMinutes = getManualCardConfig().paymentDeadlineMinutes;
+        const paymentDeadlineAt = isManualCardFlow
+          ? new Date(nowMs + deadlineMinutes * 60_000).toISOString()
+          : null;
+        const cancelDeadlineAt = isManualCardFlow
+          ? null
+          : new Date(nowMs + ORDER_CANCEL_WINDOW_MS).toISOString();
 
         // 4. Decrement stock atomically
         const nextQty = Number(batch.remaining_qty) - input.quantity;
@@ -2803,40 +2889,75 @@ export class PgMarketplaceRepository {
         );
 
         // 5. Insert order
-        const ordRes = await client.query(
-          `INSERT INTO public.orders (
-             order_code, student_id, restaurant_id, fulfillment_mode, bring_own_container,
-             food_subtotal_usd, eco_discount_usd, delivery_fee_usd, total_paid_usd,
-             pickup_qr_code, delivery_pin, status, escrow_state, source_channel,
-             payment_method, payment_ref, cancel_deadline_at, idempotency_key
-           )
-           VALUES (
-             $1, $2, $3, $4::public.fulfillment_mode, $5,
-             $6, $7, $8, $9,
-             $10, $11, $12::public.order_status, 'held', $13,
-             $14, $15, $16::timestamptz, $17
-           )
-           RETURNING *`,
-          [
-            orderCode,
-            student.id,
-            batch.restaurant_id,
-            input.fulfillmentMode,
-            ecoBonus,
-            foodSubtotal,
-            ecoDiscount,
-            deliveryFee,
-            totalPaid,
-            pickupQrCode,
-            pin,
-            initialStatus,
-            input.sourceChannel,
-            input.paymentMethod,
-            input.paymentRef?.trim() ?? null,
-            cancelDeadlineAt,
-            input.idempotencyKey ?? null,
-          ]
-        );
+        const ordRes = isManualCardFlow
+          ? await client.query(
+              `INSERT INTO public.orders (
+                 order_code, student_id, restaurant_id, fulfillment_mode, bring_own_container,
+                 food_subtotal_usd, eco_discount_usd, delivery_fee_usd, total_paid_usd,
+                 pickup_qr_code, delivery_pin, status, escrow_state, source_channel,
+                 payment_method, payment_ref, payment_deadline_at, cancel_deadline_at, idempotency_key
+               )
+               VALUES (
+                 $1, $2, $3, $4::public.fulfillment_mode, $5,
+                 $6, $7, $8, $9,
+                 $10, $11, $12::public.order_status, 'held', $13,
+                 $14, $15, $16::timestamptz, NULL, $17
+               )
+               RETURNING *`,
+              [
+                orderCode,
+                student.id,
+                batch.restaurant_id,
+                input.fulfillmentMode,
+                ecoBonus,
+                foodSubtotal,
+                ecoDiscount,
+                deliveryFee,
+                totalPaid,
+                pickupQrCode,
+                pin,
+                initialStatus,
+                input.sourceChannel,
+                input.paymentMethod,
+                cleanPaymentRef,
+                paymentDeadlineAt,
+                input.idempotencyKey ?? null,
+              ]
+            )
+          : await client.query(
+              `INSERT INTO public.orders (
+                 order_code, student_id, restaurant_id, fulfillment_mode, bring_own_container,
+                 food_subtotal_usd, eco_discount_usd, delivery_fee_usd, total_paid_usd,
+                 pickup_qr_code, delivery_pin, status, escrow_state, source_channel,
+                 payment_method, payment_ref, cancel_deadline_at, idempotency_key
+               )
+               VALUES (
+                 $1, $2, $3, $4::public.fulfillment_mode, $5,
+                 $6, $7, $8, $9,
+                 $10, $11, $12::public.order_status, 'held', $13,
+                 $14, $15, $16::timestamptz, $17
+               )
+               RETURNING *`,
+              [
+                orderCode,
+                student.id,
+                batch.restaurant_id,
+                input.fulfillmentMode,
+                ecoBonus,
+                foodSubtotal,
+                ecoDiscount,
+                deliveryFee,
+                totalPaid,
+                pickupQrCode,
+                pin,
+                initialStatus,
+                input.sourceChannel,
+                input.paymentMethod,
+                cleanPaymentRef || null,
+                cancelDeadlineAt,
+                input.idempotencyKey ?? null,
+              ]
+            );
         const order = ordRes.rows[0];
 
         // 6. Insert order_items
@@ -2846,21 +2967,46 @@ export class PgMarketplaceRepository {
           [order.id, batch.id, input.quantity, priceInfo.currentPrice, foodSubtotal]
         );
 
-        // 7. Insert payment + double-entry transaction
-        const txId = input.paymentRef ? `P2P-${input.paymentRef.trim()}` : `ESC-${orderCode}`;
-        await client.query(
-          `INSERT INTO public.payments (order_id, provider, provider_tx_id, amount_usd, currency, status)
-           VALUES ($1, $2, $3, $4, 'USD', 'held')`,
-          [order.id, input.paymentMethod, txId, totalPaid]
-        );
+        // 7. Insert payment (+ outbox in same tx for manual card_p2p, or escrow hold for immediate methods)
+        const txId = cleanPaymentRef ? `P2P-${orderCode}` : `ESC-${orderCode}`;
+        if (isManualCardFlow) {
+          await client.query(
+            `INSERT INTO public.payments (order_id, provider, provider_tx_id, amount_usd, currency, status)
+             VALUES ($1, $2, $3, $4, 'USD', 'pending_verification')`,
+            [order.id, input.paymentMethod, txId, totalPaid]
+          );
+          await client.query(
+            `INSERT INTO public.notification_outbox (dedup_key, channel, order_id, payload)
+             VALUES ($1, 'telegram_admin', $2, $3::jsonb)
+             ON CONFLICT (dedup_key) DO NOTHING`,
+            [
+              `order_payment_pending:${order.id as string}`,
+              order.id,
+              JSON.stringify({
+                event: "payment_pending_verification",
+                orderCode,
+                amountUsd: totalPaid,
+                paymentRef: cleanPaymentRef,
+                orderStatus: "pending_payment",
+                paymentStatus: "pending_verification",
+                paymentDeadlineAt,
+              }),
+            ]
+          );
+        } else {
+          await client.query(
+            `INSERT INTO public.payments (order_id, provider, provider_tx_id, amount_usd, currency, status)
+             VALUES ($1, $2, $3, $4, 'USD', 'held')`,
+            [order.id, input.paymentMethod, txId, totalPaid]
+          );
+          await client.query(
+            `INSERT INTO public.transactions (user_id, restaurant_id, order_id, tx_type, amount_usd, direction, note)
+             VALUES ($1, $2, $3, 'order_escrow_hold', $4, 'credit', $5)`,
+            [userId, batch.restaurant_id, order.id, totalPaid, `${input.paymentMethod}:${txId}`]
+          );
+        }
 
-        await client.query(
-          `INSERT INTO public.transactions (user_id, restaurant_id, order_id, tx_type, amount_usd, direction, note)
-           VALUES ($1, $2, $3, 'order_escrow_hold', $4, 'credit', $5)`,
-          [userId, batch.restaurant_id, order.id, totalPaid, `${input.paymentMethod}:${txId}`]
-        );
-
-        // 8. Immutable audit log
+        // 8. Immutable audit log (never log full payment_ref)
         await insertAudit(client, {
           actorUserId: userId,
           entityType: "order",
@@ -2872,6 +3018,8 @@ export class PgMarketplaceRepository {
             quantity: input.quantity,
             totalPaidUsd: totalPaid,
             paymentMethod: input.paymentMethod,
+            paymentRefMasked: maskPaymentRef(cleanPaymentRef),
+            status: initialStatus,
             idempotencyKey: input.idempotencyKey ?? null,
           },
         });
@@ -2914,6 +3062,13 @@ export class PgMarketplaceRepository {
           throw new HttpError(404, "ORDER_NOT_FOUND", "Buyurtma topilmadi.");
         }
         const ord = found.rows[0];
+        if (String(ord.status) === "pending_payment") {
+          throw new HttpError(
+            409,
+            "PENDING_PAYMENT_TRANSITION_FORBIDDEN",
+            "Kutilayotgan to'lov (pending_payment) faqat maxsus payment confirm, reject, expire yoki cancel yo'li orqali o'zgartiriladi."
+          );
+        }
         const isAllowed =
           actor.role === "admin" ||
           (actor.role === "student" && ord.student_user_id === userId && nextStatus === "cancelled") ||
@@ -2942,6 +3097,293 @@ export class PgMarketplaceRepository {
           payload: { from: ord.status, to: nextStatus, reason: reason ?? null },
         });
         return this.formatOrderRow(rows[0], actor.role === "admin" ? "****" : "");
+      });
+    } catch (err) {
+      mapPgError(err);
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // MANUAL CARD PAYMENT VERIFICATION (CONFIRM / REJECT / EXPIRE) + SAFE RESTORE
+  // --------------------------------------------------------------------------
+  private async restoreOrderBatchesLocked(client: PoolClient, orderId: string): Promise<number> {
+    const locked = await client.query<{ id: string }>(
+      `SELECT id FROM public.food_batches
+       WHERE id IN (SELECT food_batch_id FROM public.order_items WHERE order_id = $1)
+       ORDER BY id ASC
+       FOR UPDATE`,
+      [orderId]
+    );
+    if (locked.rows.length === 0) return 0;
+    await client.query(
+      `UPDATE public.food_batches b
+       SET remaining_qty = LEAST(b.initial_qty, b.remaining_qty + oi.quantity),
+           status = CASE
+             WHEN b.status = 'sold_out' AND b.expires_at > NOW() AND b.pickup_window_end > NOW()
+               THEN 'active'
+             ELSE b.status
+           END
+       FROM public.order_items oi
+       WHERE oi.order_id = $1 AND oi.food_batch_id = b.id`,
+      [orderId]
+    );
+    return locked.rows.length;
+  }
+
+  async confirmManualCardPayment(adminActor: AuthActor, orderId: string, note?: string) {
+    if (!adminActor.authenticated || !adminActor.isActive || adminActor.role !== "admin") {
+      throw new HttpError(403, "ADMIN_REQUIRED", "Faqat faol admin to'lovni tasdiqlay oladi.");
+    }
+    try {
+      return await withTransaction(async (client) => {
+        const ordRes = await client.query(
+          `SELECT o.*, s.user_id AS student_user_id
+           FROM public.orders o
+           JOIN public.students s ON s.id = o.student_id
+           WHERE o.id = $1
+           FOR UPDATE OF o`,
+          [orderId]
+        );
+        if (ordRes.rows.length === 0) {
+          throw new HttpError(404, "ORDER_NOT_FOUND", "Buyurtma topilmadi.");
+        }
+        const ord = ordRes.rows[0];
+
+        const payRes = await client.query(
+          `SELECT * FROM public.payments
+           WHERE order_id = $1
+           ORDER BY created_at DESC
+           LIMIT 1
+           FOR UPDATE`,
+          [orderId]
+        );
+        if (payRes.rows.length === 0) {
+          throw new HttpError(404, "PAYMENT_NOT_FOUND", "Buyurtma uchun to'lov yozuvi topilmadi.");
+        }
+        const pay = payRes.rows[0];
+
+        // Idempotent confirm replay
+        if (ord.status === "confirmed" && pay.status === "held" && pay.verified_at) {
+          return { ...this.formatOrderRow(ord, "****"), idempotentReplay: true };
+        }
+
+        if (ord.status !== "pending_payment" || pay.status !== "pending_verification") {
+          throw new HttpError(
+            409,
+            "PAYMENT_NOT_PENDING",
+            `To'lov tasdiqlash holatida emas (order=${String(ord.status)}, payment=${String(pay.status)}).`
+          );
+        }
+
+        const adminUserId =
+          adminActor.authMode === "supabase_jwt" && adminActor.userId && isUuid(adminActor.userId)
+            ? adminActor.userId
+            : null;
+
+        const updatedOrd = await client.query(
+          `UPDATE public.orders
+           SET status = 'confirmed'::public.order_status,
+               escrow_state = 'held'::public.escrow_status,
+               cancel_deadline_at = NOW() + INTERVAL '3 minutes'
+           WHERE id = $1
+           RETURNING *`,
+          [orderId]
+        );
+
+        await client.query(
+          `UPDATE public.payments
+           SET status = 'held',
+               verified_by_admin = $2,
+               verified_at = NOW(),
+               rejection_reason = NULL
+           WHERE id = $1`,
+          [pay.id, adminUserId]
+        );
+
+        await client.query(
+          `INSERT INTO public.transactions (user_id, restaurant_id, order_id, tx_type, amount_usd, direction, note)
+           VALUES ($1, $2, $3, 'order_escrow_hold', $4, 'credit', $5)`,
+          [
+            ord.student_user_id,
+            ord.restaurant_id,
+            orderId,
+            Number(ord.total_paid_usd),
+            `manual_card_confirmed:${String(ord.order_code)}`,
+          ]
+        );
+
+        await insertAudit(client, {
+          actorUserId: adminUserId,
+          entityType: "payment",
+          entityId: pay.id as string,
+          action: "MANUAL_PAYMENT_CONFIRMED",
+          payload: {
+            orderId,
+            orderCode: ord.order_code,
+            amountUsd: Number(ord.total_paid_usd),
+            paymentRefMasked: maskPaymentRef(ord.payment_ref as string | null),
+            authMode: adminActor.authMode ?? "unknown",
+            note: note?.trim() ?? null,
+          },
+        });
+
+        return { ...this.formatOrderRow(updatedOrd.rows[0], "****"), idempotentReplay: false };
+      });
+    } catch (err) {
+      mapPgError(err);
+    }
+  }
+
+  async rejectManualCardPayment(adminActor: AuthActor, orderId: string, reason: string) {
+    if (!adminActor.authenticated || !adminActor.isActive || adminActor.role !== "admin") {
+      throw new HttpError(403, "ADMIN_REQUIRED", "Faqat faol admin to'lovni rad eta oladi.");
+    }
+    try {
+      return await withTransaction(async (client) => {
+        const ordRes = await client.query(
+          `SELECT o.* FROM public.orders o WHERE o.id = $1 FOR UPDATE`,
+          [orderId]
+        );
+        if (ordRes.rows.length === 0) {
+          throw new HttpError(404, "ORDER_NOT_FOUND", "Buyurtma topilmadi.");
+        }
+        const ord = ordRes.rows[0];
+
+        const payRes = await client.query(
+          `SELECT * FROM public.payments
+           WHERE order_id = $1
+           ORDER BY created_at DESC
+           LIMIT 1
+           FOR UPDATE`,
+          [orderId]
+        );
+        if (payRes.rows.length === 0) {
+          throw new HttpError(404, "PAYMENT_NOT_FOUND", "Buyurtma uchun to'lov yozuvi topilmadi.");
+        }
+        const pay = payRes.rows[0];
+
+        if (ord.status === "cancelled" && pay.status === "rejected") {
+          return { ...this.formatOrderRow(ord, ""), idempotentReplay: true, restoredBatches: 0 };
+        }
+
+        if (ord.status !== "pending_payment" || pay.status !== "pending_verification") {
+          throw new HttpError(
+            409,
+            "PAYMENT_NOT_PENDING",
+            `Faqat kutilayotgan to'lov rad etiladi (order=${String(ord.status)}, payment=${String(pay.status)}).`
+          );
+        }
+
+        const adminUserId =
+          adminActor.authMode === "supabase_jwt" && adminActor.userId && isUuid(adminActor.userId)
+            ? adminActor.userId
+            : null;
+
+        const updatedOrd = await client.query(
+          `UPDATE public.orders
+           SET status = 'cancelled'::public.order_status,
+               escrow_state = 'refunded'::public.escrow_status,
+               cancelled_at = NOW(),
+               inventory_restored_at = NOW()
+           WHERE id = $1
+             AND status = 'pending_payment'
+             AND inventory_restored_at IS NULL
+           RETURNING *`,
+          [orderId]
+        );
+
+        let restoredBatches = 0;
+        if (updatedOrd.rowCount === 1) {
+          restoredBatches = await this.restoreOrderBatchesLocked(client, orderId);
+        }
+
+        const cleanReason = reason.trim() || "Payment rejected by admin";
+        await client.query(
+          `UPDATE public.payments
+           SET status = 'rejected',
+               verified_by_admin = $2,
+               verified_at = NOW(),
+               rejection_reason = $3
+           WHERE id = $1`,
+          [pay.id, adminUserId, cleanReason]
+        );
+
+        await insertAudit(client, {
+          actorUserId: adminUserId,
+          entityType: "payment",
+          entityId: pay.id as string,
+          action: "MANUAL_PAYMENT_REJECTED",
+          payload: {
+            orderId,
+            orderCode: ord.order_code,
+            paymentRefMasked: maskPaymentRef(ord.payment_ref as string | null),
+            reason: cleanReason,
+            restoredBatches,
+            authMode: adminActor.authMode ?? "unknown",
+          },
+        });
+
+        const finalOrd = updatedOrd.rows[0] ?? ord;
+        return { ...this.formatOrderRow(finalOrd, ""), idempotentReplay: false, restoredBatches };
+      });
+    } catch (err) {
+      mapPgError(err);
+    }
+  }
+
+  async expirePendingManualPayments(limit = 50): Promise<{ expiredCount: number; orderIds: string[] }> {
+    try {
+      return await withTransaction(async (client) => {
+        const safeLimit = Math.max(1, Math.min(200, Math.round(limit)));
+        const candidates = await client.query<{ id: string; order_code: string; payment_ref: string | null }>(
+          `SELECT id, order_code, payment_ref
+           FROM public.orders
+           WHERE status = 'pending_payment'
+             AND payment_method = 'card_p2p'
+             AND payment_deadline_at IS NOT NULL
+             AND payment_deadline_at <= NOW()
+             AND inventory_restored_at IS NULL
+           ORDER BY payment_deadline_at ASC
+           LIMIT $1
+           FOR UPDATE SKIP LOCKED`,
+          [safeLimit]
+        );
+
+        const expiredIds: string[] = [];
+        for (const row of candidates.rows) {
+          const upd = await client.query(
+            `UPDATE public.orders
+             SET status = 'expired'::public.order_status,
+                 escrow_state = 'refunded'::public.escrow_status,
+                 inventory_restored_at = NOW()
+             WHERE id = $1
+               AND status = 'pending_payment'
+               AND inventory_restored_at IS NULL
+             RETURNING id`,
+            [row.id]
+          );
+          if (upd.rowCount !== 1) continue;
+          const restoredBatches = await this.restoreOrderBatchesLocked(client, row.id);
+          await client.query(
+            `UPDATE public.payments
+             SET status = 'expired'
+             WHERE order_id = $1 AND status = 'pending_verification'`,
+            [row.id]
+          );
+          await insertAudit(client, {
+            actorUserId: null,
+            entityType: "order",
+            entityId: row.id,
+            action: "MANUAL_PAYMENT_EXPIRED",
+            payload: {
+              orderCode: row.order_code,
+              paymentRefMasked: maskPaymentRef(row.payment_ref),
+              restoredBatches,
+            },
+          });
+          expiredIds.push(row.id);
+        }
+        return { expiredCount: expiredIds.length, orderIds: expiredIds };
       });
     } catch (err) {
       mapPgError(err);
@@ -2987,47 +3429,72 @@ export class PgMarketplaceRepository {
           }
         }
 
-        const items = await client.query<{ food_batch_id: string; quantity: number }>(
-          `SELECT food_batch_id, quantity FROM public.order_items WHERE order_id = $1`,
-          [orderId]
-        );
-        for (const item of items.rows) {
-          await client.query(
-            `UPDATE public.food_batches
-             SET remaining_qty = LEAST(initial_qty, remaining_qty + $2),
-                 status = CASE WHEN status = 'sold_out' THEN 'active' ELSE status END
-             WHERE id = $1`,
-            [item.food_batch_id, Number(item.quantity)]
+        const wasPendingPayment = String(ord.status) === "pending_payment";
+        const has009 = await hasManualPaymentSchema(client);
+        let updatedRow: Record<string, unknown>;
+        let restoredItemsCount = 0;
+
+        if (has009) {
+          const updated = await client.query(
+            `UPDATE public.orders
+             SET status = 'cancelled'::public.order_status,
+                 escrow_state = 'refunded'::public.escrow_status,
+                 cancelled_at = NOW(),
+                 inventory_restored_at = COALESCE(inventory_restored_at, NOW())
+             WHERE id = $1
+               AND status NOT IN ('cancelled', 'expired', 'refunded')
+             RETURNING *`,
+            [orderId]
           );
+          updatedRow = updated.rows[0] ?? ord;
+          if (!ord.inventory_restored_at && updated.rowCount === 1) {
+            restoredItemsCount = await this.restoreOrderBatchesLocked(client, orderId);
+          }
+        } else {
+          restoredItemsCount = await this.restoreOrderBatchesLocked(client, orderId);
+          const updated = await client.query(
+            `UPDATE public.orders
+             SET status = 'cancelled'::public.order_status,
+                 escrow_state = 'refunded'::public.escrow_status,
+                 cancelled_at = NOW()
+             WHERE id = $1
+             RETURNING *`,
+            [orderId]
+          );
+          updatedRow = updated.rows[0];
         }
 
-        const updated = await client.query(
-          `UPDATE public.orders
-           SET status = 'cancelled'::public.order_status,
-               escrow_state = 'refunded'::public.escrow_status,
-               cancelled_at = NOW()
-           WHERE id = $1
-           RETURNING *`,
-          [orderId]
-        );
-
-        await client.query(
-          `UPDATE public.payments SET status = 'refunded' WHERE order_id = $1`,
-          [orderId]
-        );
-        await client.query(
-          `INSERT INTO public.transactions (user_id, restaurant_id, order_id, tx_type, amount_usd, direction, note)
-           VALUES ($1, $2, $3, 'order_cancel_refund', $4, 'debit', 'Cancelled within allowed window')`,
-          [userId, ord.restaurant_id, orderId, Number(ord.total_paid_usd)]
-        );
+        if (wasPendingPayment) {
+          await client.query(
+            `UPDATE public.payments
+             SET status = 'cancelled'
+             WHERE order_id = $1 AND status = 'pending_verification'`,
+            [orderId]
+          );
+        } else {
+          await client.query(
+            `UPDATE public.payments SET status = 'refunded' WHERE order_id = $1`,
+            [orderId]
+          );
+          await client.query(
+            `INSERT INTO public.transactions (user_id, restaurant_id, order_id, tx_type, amount_usd, direction, note)
+             VALUES ($1, $2, $3, 'order_cancel_refund', $4, 'debit', 'Cancelled within allowed window')`,
+            [userId, ord.restaurant_id, orderId, Number(ord.total_paid_usd)]
+          );
+        }
         await insertAudit(client, {
           actorUserId: userId,
           entityType: "order",
           entityId: orderId,
           action: "ORDER_CANCELLED",
-          payload: { orderCode: ord.order_code, restoredItems: items.rows.length },
+          payload: {
+            orderCode: ord.order_code,
+            restoredItems: restoredItemsCount,
+            wasPendingPayment,
+            escrowRefunded: !wasPendingPayment,
+          },
         });
-        return this.formatOrderRow(updated.rows[0], "");
+        return this.formatOrderRow(updatedRow, "");
       });
     } catch (err) {
       mapPgError(err);
@@ -3618,6 +4085,12 @@ export class PgMarketplaceRepository {
   }
 
   private formatOrderRow(o: Record<string, unknown>, pinOverride?: string) {
+    const status = o.status as OrderLifecycleStatus;
+    const hidePickupAndPin =
+      status === "pending_payment" ||
+      status === "cancelled" ||
+      status === "expired" ||
+      status === "refunded";
     return {
       id: o.id as string,
       orderCode: o.order_code as string,
@@ -3634,11 +4107,15 @@ export class PgMarketplaceRepository {
       ecoDiscountUsd: Number(o.eco_discount_usd ?? 0),
       deliveryFeeUsd: Number(o.delivery_fee_usd ?? 0),
       totalPaidUsd: Number(o.total_paid_usd ?? 0),
-      pickupQrCode: String(o.pickup_qr_code ?? ""),
-      deliveryPin: pinOverride !== undefined ? pinOverride : String(o.delivery_pin ?? ""),
+      pickupQrCode: hidePickupAndPin ? "" : String(o.pickup_qr_code ?? ""),
+      deliveryPin: hidePickupAndPin
+        ? ""
+        : pinOverride !== undefined
+        ? pinOverride
+        : String(o.delivery_pin ?? ""),
       courierId: (o.courier_id as string | null) ?? null,
       courierName: null,
-      status: o.status as OrderLifecycleStatus,
+      status,
       escrowStatus: (o.escrow_state as "held" | "released" | "refunded" | "disputed_hold") ?? "held",
       pinIssueFlagged: Boolean(o.pin_issue_flagged),
       pinAttempts: Number(o.pin_attempts ?? 0),
@@ -3646,6 +4123,8 @@ export class PgMarketplaceRepository {
       sourceChannel: (o.source_channel as "web" | "voice_ai") ?? "web",
       paymentMethod: (o.payment_method as "card_p2p" | "payme" | "click" | "demo_escrow") ?? "card_p2p",
       paymentRef: (o.payment_ref as string | null) ?? null,
+      paymentDeadlineAt:
+        o.payment_deadline_at instanceof Date ? o.payment_deadline_at.toISOString() : null,
       createdAt: o.created_at instanceof Date ? o.created_at.toISOString() : String(o.created_at),
       cancelDeadlineAt: o.cancel_deadline_at instanceof Date ? o.cancel_deadline_at.toISOString() : undefined,
       cancelledAt: o.cancelled_at instanceof Date ? o.cancelled_at.toISOString() : null,

@@ -52,8 +52,30 @@ export const createOrderSchema = z.object({
   bringOwnContainer: z.boolean().default(false),
   sourceChannel: z.enum(["web", "voice_ai"]).default("web"),
   paymentMethod: paymentMethodSchema.default("card_p2p"),
-  paymentRef: z.string().trim().max(64).optional(),
+  paymentRef: z
+    .string()
+    .trim()
+    .min(4, "To'lov cheki (paymentRef) kamida 4 belgidan iborat bo'lishi kerak.")
+    .max(64, "To'lov cheki (paymentRef) 64 belgidan oshmasligi kerak.")
+    .regex(
+      /^[A-Za-z0-9._\-\s]+$/,
+      "paymentRef faqat harf, raqam, bo'shliq, '.', '_' yoki '-' belgilaridan iborat bo'lishi mumkin."
+    )
+    .optional(),
   idempotencyKey: z.string().trim().min(4).max(128).optional(),
+});
+
+export const adminConfirmPaymentSchema = z.object({
+  note: z.string().trim().max(240).optional(),
+});
+
+export const adminRejectPaymentSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(2, "Rad etish sababi kamida 2 belgidan iborat bo'lishi kerak.")
+    .max(240)
+    .default("Payment not received or invalid reference"),
 });
 
 export const transitionOrderSchema = z.object({
