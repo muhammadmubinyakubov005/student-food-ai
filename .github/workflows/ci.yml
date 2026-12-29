@@ -59,7 +59,7 @@ jobs:
       - run: npm run test:p1
 
   pg17-001-trigger-test:
-    name: PostgreSQL 17 — 001–008 & Anon Privilege Verification
+    name: PostgreSQL 17 — 001–009, Manual Card & Outbox Verification
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -97,6 +97,9 @@ jobs:
       - run: npm run test:007-pg17
       - run: npm run test:007-api-pg17
       - run: npm run test:008-pg17
+      - run: npx tsx --test tests/009-manual-payment-outbox-pg17.test.ts
+      - run: npx tsx --test tests/manual-card-payment-api-pg17.test.ts
+      - run: npx tsx --test tests/telegram-outbox-and-webhook-guard-pg17.test.ts
 
   web:
     name: Web Frontend (Lint, Typecheck, Build)

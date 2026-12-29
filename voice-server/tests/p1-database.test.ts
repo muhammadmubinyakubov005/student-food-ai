@@ -836,23 +836,45 @@ describe("P1 Production PostgreSQL Architecture (15 Tests)", { skip: !DB_URL }, 
     assert.equal(logs.rows.length, 4);
   });
 
-  it("19. Payment auth (Payme & Click), duplicate webhook idempotency, refund & concurrent payout protection", async () => {
+  it("19. Payment auth (Payme & Click), provider mismatch guard, duplicate webhook idempotency, refund & concurrent payout protection", async () => {
     const prevPayme = process.env.PAYME_TEST_KEY;
     const prevClick = process.env.CLICK_TEST_SECRET;
     process.env.PAYME_TEST_KEY = "sandbox_payme_key_ci";
     process.env.CLICK_TEST_SECRET = "sandbox_click_secret_ci";
 
     try {
-      // Create a fresh order to test webhooks, refund & payout
-      const ordRes = await req(srv.url, "/api/orders", {
+      // Publish a dedicated batch so payment/webhook tests never contend on batchAId stock
+      const payBatchRes = await req(srv.url, "/api/batches", {
+        method: "POST",
+        token: "tok-rest-a",
+        body: JSON.stringify({
+          restaurantId: IDS.restA,
+          title: "Payment Gateway Test Plov",
+          quantity: 10,
+          originalPrice: 4.5,
+          minPrice: 1.5,
+          dietaryTags: ["halal"],
+          allergens: [],
+        }),
+      });
+      assert.equal(payBatchRes.status, 201);
+      const payBatchId = String(payBatchRes.body.id);
+
+      // 1) Payme order (paymentMethod: 'payme')
+      const paymeOrdRes = await req(srv.url, "/api/orders", {
         method: "POST",
         token: "tok-stud-a",
-        body: JSON.stringify({ batchId: batchAId, quantity: 1, idempotencyKey: "pay-test-ord-1" }),
+        body: JSON.stringify({
+          batchId: payBatchId,
+          quantity: 1,
+          paymentMethod: "payme",
+          idempotencyKey: "pay-test-ord-payme-1",
+        }),
       });
-      assert.equal(ordRes.status, 201);
-      const ordCode = String(ordRes.body.orderCode);
-      const ordId = String(ordRes.body.id);
-      const amount = Number(ordRes.body.totalPaidUsd);
+      assert.equal(paymeOrdRes.status, 201);
+      const paymeOrdCode = String(paymeOrdRes.body.orderCode);
+      const paymeOrdId = String(paymeOrdRes.body.id);
+      const paymeAmount = Number(paymeOrdRes.body.totalPaidUsd);
 
       // Payme unauthenticated -> 401
       const badPayme = await req(srv.url, "/api/payments/payme/webhook", {
@@ -860,12 +882,12 @@ describe("P1 Production PostgreSQL Architecture (15 Tests)", { skip: !DB_URL }, 
         body: JSON.stringify({
           id: 1,
           method: "PerformTransaction",
-          params: { id: "PM-TX-1", amount, account: { order_code: ordCode } },
+          params: { id: "PM-TX-1", amount: paymeAmount, account: { order_code: paymeOrdCode } },
         }),
       });
       assert.equal(badPayme.status, 401);
 
-      // Payme valid Basic Auth -> 200 & duplicate returns idempotentReplay: true
+      // Payme valid Basic Auth on Payme order -> 200 & duplicate returns idempotentReplay: true
       const basicAuth = `Basic ${Buffer.from("Paycom:sandbox_payme_key_ci").toString("base64")}`;
       const okPayme = await req(srv.url, "/api/payments/payme/webhook", {
         method: "POST",
@@ -873,7 +895,7 @@ describe("P1 Production PostgreSQL Architecture (15 Tests)", { skip: !DB_URL }, 
         body: JSON.stringify({
           id: 2,
           method: "PerformTransaction",
-          params: { id: "PM-TX-1", amount, account: { order_code: ordCode } },
+          params: { id: "PM-TX-1", amount: paymeAmount, account: { order_code: paymeOrdCode } },
         }),
       });
       assert.equal(okPayme.status, 200);
@@ -885,11 +907,26 @@ describe("P1 Production PostgreSQL Architecture (15 Tests)", { skip: !DB_URL }, 
         body: JSON.stringify({
           id: 3,
           method: "PerformTransaction",
-          params: { id: "PM-TX-1", amount, account: { order_code: ordCode } },
+          params: { id: "PM-TX-1", amount: paymeAmount, account: { order_code: paymeOrdCode } },
         }),
       });
       assert.equal(dupPayme.status, 200);
       assert.equal((dupPayme.body.result as { idempotentReplay: boolean }).idempotentReplay, true);
+
+      // 2) Click order (paymentMethod: 'click')
+      const clickOrdRes = await req(srv.url, "/api/orders", {
+        method: "POST",
+        token: "tok-stud-a",
+        body: JSON.stringify({
+          batchId: payBatchId,
+          quantity: 1,
+          paymentMethod: "click",
+          idempotencyKey: "pay-test-ord-click-1",
+        }),
+      });
+      assert.equal(clickOrdRes.status, 201);
+      const clickOrdCode = String(clickOrdRes.body.orderCode);
+      const clickAmount = Number(clickOrdRes.body.totalPaidUsd);
 
       // Click invalid signature -> 403
       const badClick = await req(srv.url, "/api/payments/click/webhook", {
@@ -897,8 +934,8 @@ describe("P1 Production PostgreSQL Architecture (15 Tests)", { skip: !DB_URL }, 
         body: JSON.stringify({
           click_trans_id: "CLK-TX-1",
           service_id: "123",
-          merchant_trans_id: ordCode,
-          amount,
+          merchant_trans_id: clickOrdCode,
+          amount: clickAmount,
           action: 1,
           sign_time: "2026-12-25 12:00:00",
           sign_string: "deadbeef",
@@ -906,22 +943,22 @@ describe("P1 Production PostgreSQL Architecture (15 Tests)", { skip: !DB_URL }, 
       });
       assert.equal(badClick.status, 403);
 
-      // Click valid MD5 signature -> 200 & duplicate -> idempotentReplay: true
+      // Click valid MD5 signature on Click order -> 200 & duplicate -> idempotentReplay: true
       const signTime = "2026-12-25 12:00:00";
-      const validMd5 = crypto
+      const validClickMd5 = crypto
         .createHash("md5")
-        .update(`CLK-TX-1123sandbox_click_secret_ci${ordCode}${amount}1${signTime}`)
+        .update(`CLK-TX-1123sandbox_click_secret_ci${clickOrdCode}${clickAmount}1${signTime}`)
         .digest("hex");
       const okClick = await req(srv.url, "/api/payments/click/webhook", {
         method: "POST",
         body: JSON.stringify({
           click_trans_id: "CLK-TX-1",
           service_id: "123",
-          merchant_trans_id: ordCode,
-          amount,
+          merchant_trans_id: clickOrdCode,
+          amount: clickAmount,
           action: 1,
           sign_time: signTime,
-          sign_string: validMd5,
+          sign_string: validClickMd5,
         }),
       });
       assert.equal(okClick.status, 200);
@@ -932,18 +969,62 @@ describe("P1 Production PostgreSQL Architecture (15 Tests)", { skip: !DB_URL }, 
         body: JSON.stringify({
           click_trans_id: "CLK-TX-1",
           service_id: "123",
-          merchant_trans_id: ordCode,
-          amount,
+          merchant_trans_id: clickOrdCode,
+          amount: clickAmount,
           action: 1,
           sign_time: signTime,
-          sign_string: validMd5,
+          sign_string: validClickMd5,
         }),
       });
       assert.equal(dupClick.status, 200);
       assert.equal(dupClick.body.idempotentReplay, true);
 
-      // Partial refund + over-refund guard (409)
-      const partRefund = await req(srv.url, `/api/payments/${ordId}/refund`, {
+      // 3) Provider mismatch guard regression: card_p2p order rejects both Payme and Click webhooks with 409
+      const cardOrdRes = await req(srv.url, "/api/orders", {
+        method: "POST",
+        token: "tok-stud-a",
+        body: JSON.stringify({
+          batchId: payBatchId,
+          quantity: 1,
+          paymentMethod: "card_p2p",
+          idempotencyKey: "pay-test-ord-card-p2p-1",
+        }),
+      });
+      assert.equal(cardOrdRes.status, 201);
+      const cardOrdCode = String(cardOrdRes.body.orderCode);
+      const cardAmount = Number(cardOrdRes.body.totalPaidUsd);
+
+      const paymeOnCard = await req(srv.url, "/api/payments/payme/webhook", {
+        method: "POST",
+        headers: { Authorization: basicAuth },
+        body: JSON.stringify({
+          id: 4,
+          method: "PerformTransaction",
+          params: { id: "PM-TX-CARD-GUARD", amount: cardAmount, account: { order_code: cardOrdCode } },
+        }),
+      });
+      assert.equal(paymeOnCard.status, 409);
+
+      const clickCardMd5 = crypto
+        .createHash("md5")
+        .update(`CLK-TX-CARD-GUARD123sandbox_click_secret_ci${cardOrdCode}${cardAmount}1${signTime}`)
+        .digest("hex");
+      const clickOnCard = await req(srv.url, "/api/payments/click/webhook", {
+        method: "POST",
+        body: JSON.stringify({
+          click_trans_id: "CLK-TX-CARD-GUARD",
+          service_id: "123",
+          merchant_trans_id: cardOrdCode,
+          amount: cardAmount,
+          action: 1,
+          sign_time: signTime,
+          sign_string: clickCardMd5,
+        }),
+      });
+      assert.equal(clickOnCard.status, 409);
+
+      // Partial refund + over-refund guard (409) on confirmed Payme order
+      const partRefund = await req(srv.url, `/api/payments/${paymeOrdId}/refund`, {
         method: "POST",
         token: "tok-admin",
         headers: { "Idempotency-Key": "ref-part-1" },
@@ -951,10 +1032,10 @@ describe("P1 Production PostgreSQL Architecture (15 Tests)", { skip: !DB_URL }, 
       });
       assert.equal(partRefund.status, 200);
 
-      const overRefund = await req(srv.url, `/api/payments/${ordId}/refund`, {
+      const overRefund = await req(srv.url, `/api/payments/${paymeOrdId}/refund`, {
         method: "POST",
         token: "tok-admin",
-        body: JSON.stringify({ reason: "Too much", amountUsd: amount + 10 }),
+        body: JSON.stringify({ reason: "Too much", amountUsd: paymeAmount + 10 }),
       });
       assert.equal(overRefund.status, 409);
 
