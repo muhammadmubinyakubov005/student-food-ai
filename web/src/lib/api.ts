@@ -4,6 +4,7 @@ import {
   DisputeCase,
   FoodBatch,
   ImpactMetrics,
+  ManualCardInfoResponse,
   OrderItem,
   PaymentItem,
   Restaurant,
@@ -82,6 +83,7 @@ export interface RawRemoteOrder {
   pinIssueFlagged: boolean;
   paymentMethod?: OrderItem["paymentMethod"];
   paymentRef?: string | null;
+  paymentDeadlineAt?: string | null;
   createdAt?: string;
   cancelDeadlineAt?: string;
   cancelledAt?: string | null;
@@ -212,6 +214,7 @@ export function mapRemoteOrders(raw: RawRemoteOrder[]): OrderItem[] {
     pinIssueFlagged: Boolean(o.pinIssueFlagged),
     paymentMethod: o.paymentMethod,
     paymentRef: o.paymentRef ?? null,
+    paymentDeadlineAt: o.paymentDeadlineAt ?? null,
     createdAt: o.createdAt,
     cancelDeadlineAt: o.cancelDeadlineAt,
     cancelledAt: o.cancelledAt ?? null,
@@ -564,6 +567,41 @@ export async function verifyRemoteStudentApplication(
   return fetchJson(`/api/admin/students/${encodeURIComponent(studentId)}/verify`, {
     method: "POST",
     body: JSON.stringify({ status }),
+  });
+}
+
+export async function fetchManualCardInfo(): Promise<ApiResult<ManualCardInfoResponse>> {
+  return fetchJson<ManualCardInfoResponse>("/api/payments/manual-card-info", {
+    method: "GET",
+  });
+}
+
+export async function confirmRemoteManualPayment(
+  orderId: string,
+  note?: string
+): Promise<ApiResult<RawRemoteOrder & { idempotentReplay?: boolean; state?: RemoteSnapshot }>> {
+  return fetchJson(`/api/admin/orders/${encodeURIComponent(orderId)}/payment/confirm`, {
+    method: "POST",
+    body: JSON.stringify(note ? { note } : {}),
+  });
+}
+
+export async function rejectRemoteManualPayment(
+  orderId: string,
+  reason: string
+): Promise<ApiResult<RawRemoteOrder & { idempotentReplay?: boolean; restoredBatches?: number; state?: RemoteSnapshot }>> {
+  return fetchJson(`/api/admin/orders/${encodeURIComponent(orderId)}/payment/reject`, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+}
+
+export async function expireRemotePendingPayments(): Promise<
+  ApiResult<{ expiredCount: number; orderIds: string[] }>
+> {
+  return fetchJson("/api/admin/orders/payments/expire", {
+    method: "POST",
+    body: JSON.stringify({ limit: 50 }),
   });
 }
 

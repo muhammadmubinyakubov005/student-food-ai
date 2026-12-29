@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   cancelRemoteOrder,
+  confirmRemoteManualPayment,
   confirmRemotePickup,
   createRemoteOrder,
   fetchAuthenticatedMe,
@@ -16,6 +17,7 @@ import {
   payRemoteCourierDebt,
   publishRemoteBatch,
   refundRemoteOrder,
+  rejectRemoteManualPayment,
   RemoteSnapshot,
   requestDashboardWsTicket,
   resetRemoteCourierLock,
@@ -40,6 +42,7 @@ import {
 import { CurrencyCode, DEFAULT_UZS_RATE, formatMoney } from "@/lib/currency";
 import { createDashboardWsController } from "@/lib/dashboardWsClient";
 import { Lang } from "@/lib/i18n";
+import { createActionLockController, sanitizeUiApiError } from "@/lib/manualPaymentFlow";
 import {
   INITIAL_BATCHES,
   INITIAL_COURIER,
@@ -214,6 +217,8 @@ export function useMarketplaceState() {
   const [smsBusy, setSmsBusy] = useState<boolean>(false);
   const [smsBusyOrderId, setSmsBusyOrderId] = useState<string | null>(null);
   const [cancelBusyOrderId, setCancelBusyOrderId] = useState<string | null>(null);
+  const [paymentActionBusy, setPaymentActionBusy] = useState<Record<string, "confirm" | "reject">>({});
+  const paymentActionLockRef = useRef(createActionLockController());
   const [publishBusy, setPublishBusy] = useState<boolean>(false);
   const [resetBusy, setResetBusy] = useState<boolean>(false);
   const [audioEnabled, setAudioEnabled] = useState<boolean>(true);
@@ -592,15 +597,25 @@ export function useMarketplaceState() {
   const handleReserve = async (
     batchId: string,
     mode: "self_pickup" | "student_delivery",
-    payment?: { paymentMethod?: "card_p2p" | "payme" | "click" | "demo_escrow"; paymentRef?: string }
-  ) => {
+    payment?: {
+      paymentMethod?: "card_p2p" | "payme" | "click" | "demo_escrow";
+      paymentRef?: string;
+      idempotencyKey?: string;
+    }
+  ): Promise<{ ok: boolean; error?: string }> => {
     if (!verifiedStudent) {
       setVerifyOpen(true);
-      showToast(lang === "uz" ? "Avval talabalikni tasdiqlang." : "Please verify your Student ID first.");
-      return;
+      const errMsg = lang === "uz" ? "Avval talabalikni tasdiqlang." : "Please verify your Student ID first.";
+      showToast(errMsg);
+      return { ok: false, error: errMsg };
     }
     const target = pricedBatches.find((b) => b.id === batchId);
-    if (!target || target.remainingQty <= 0) return;
+    if (!target || target.remainingQty <= 0) {
+      return {
+        ok: false,
+        error: lang === "uz" ? "Bu taomda bo'sh porsiya qolmagan." : "No remaining portions available.",
+      };
+    }
 
     const paymentMethod = payment?.paymentMethod ?? "card_p2p";
     const paymentRef = payment?.paymentRef?.trim() || undefined;
@@ -615,28 +630,99 @@ export function useMarketplaceState() {
       sourceChannel: "web",
       paymentMethod,
       paymentRef,
+      idempotencyKey: payment?.idempotencyKey,
     });
 
     if (remote.ok && remote.data) {
       applyRemoteSnapshot(remote.data.state);
-      showToast(
-        lang === "uz"
-          ? `Buyurtma ${remote.data.orderCode} band qilindi! Maxfiy PIN: ${remote.data.deliveryPin} (3 daqiqa ichida bekor qilish mumkin)`
-          : `Order ${remote.data.orderCode} confirmed! PIN: ${remote.data.deliveryPin} (3-min cancel window)`
-      );
-      return;
+      if (remote.data.status === "pending_payment") {
+        showToast(
+          lang === "uz"
+            ? `Buyurtma ${remote.data.orderCode} yaratildi! To'lov admin tekshiruvini kutmoqda (QR va PIN tasdiqlangach ochiladi).`
+            : `Order ${remote.data.orderCode} created! Awaiting admin payment verification (QR & PIN stay hidden until confirmed).`
+        );
+      } else {
+        showToast(
+          lang === "uz"
+            ? `Buyurtma ${remote.data.orderCode} band qilindi!`
+            : `Order ${remote.data.orderCode} reserved!`
+        );
+      }
+      return { ok: true };
     }
 
     // Never fabricate a fake local order or fake PIN when the backend rejects or fails
     if (remote.error && /student|tasdiq|verif/i.test(remote.error)) {
       setVerifyOpen(true);
     }
-    showToast(
-      remote.error ??
-        (lang === "uz"
-          ? "Buyurtmani serverda yaratib bo'lmadi. Qayta urinib ko'ring."
-          : "Could not create order on server. Please try again.")
-    );
+    const safeErr = sanitizeUiApiError(remote.error, lang);
+    showToast(safeErr);
+    return { ok: false, error: safeErr };
+  };
+
+  const refreshRemoteState = useCallback(async () => {
+    const snap = await fetchRemoteState();
+    if (snap) applyRemoteSnapshot(snap);
+  }, [applyRemoteSnapshot]);
+
+  const handleConfirmManualPayment = async (orderId: string, note?: string) => {
+    const run = await paymentActionLockRef.current.runExclusive(`pay:${orderId}`, async () => {
+      setPaymentActionBusy((prev) => ({ ...prev, [orderId]: "confirm" }));
+      try {
+        const remote = await confirmRemoteManualPayment(orderId, note);
+        if (remote.ok && remote.data) {
+          if (remote.data.state) {
+            applyRemoteSnapshot(remote.data.state);
+          } else {
+            await refreshRemoteState();
+          }
+          showToast(
+            lang === "uz"
+              ? `To'lov tasdiqlandi: ${remote.data.orderCode} (holat: ${remote.data.status}).`
+              : `Payment confirmed: ${remote.data.orderCode} (${remote.data.status}).`
+          );
+        } else {
+          showToast(sanitizeUiApiError(remote.error, lang));
+        }
+      } finally {
+        setPaymentActionBusy((prev) => {
+          const next = { ...prev };
+          delete next[orderId];
+          return next;
+        });
+      }
+    });
+    if (!run.executed) return;
+  };
+
+  const handleRejectManualPayment = async (orderId: string, reason: string) => {
+    const run = await paymentActionLockRef.current.runExclusive(`pay:${orderId}`, async () => {
+      setPaymentActionBusy((prev) => ({ ...prev, [orderId]: "reject" }));
+      try {
+        const remote = await rejectRemoteManualPayment(orderId, reason);
+        if (remote.ok && remote.data) {
+          if (remote.data.state) {
+            applyRemoteSnapshot(remote.data.state);
+          } else {
+            await refreshRemoteState();
+          }
+          showToast(
+            lang === "uz"
+              ? `To'lov rad etildi: ${remote.data.orderCode} (zaxira qaytarildi).`
+              : `Payment rejected: ${remote.data.orderCode} (inventory restored).`
+          );
+        } else {
+          showToast(sanitizeUiApiError(remote.error, lang));
+        }
+      } finally {
+        setPaymentActionBusy((prev) => {
+          const next = { ...prev };
+          delete next[orderId];
+          return next;
+        });
+      }
+    });
+    if (!run.executed) return;
   };
 
   const handleCancelOrder = async (orderId: string) => {
@@ -1204,6 +1290,7 @@ export function useMarketplaceState() {
     smsBusy,
     smsBusyOrderId,
     cancelBusyOrderId,
+    paymentActionBusy,
     publishBusy,
     resetBusy,
     audioEnabled,
@@ -1217,6 +1304,9 @@ export function useMarketplaceState() {
     handleSubmitStudentVerification,
     addBatch,
     handleReserve,
+    refreshRemoteState,
+    handleConfirmManualPayment,
+    handleRejectManualPayment,
     handleCancelOrder,
     handlePickupQr,
     handleVerifyPin,

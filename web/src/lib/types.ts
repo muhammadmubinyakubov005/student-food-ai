@@ -93,6 +93,7 @@ export interface OrderItem {
   pinIssueFlagged: boolean;
   paymentMethod?: "card_p2p" | "payme" | "click" | "demo_escrow";
   paymentRef?: string | null;
+  paymentDeadlineAt?: string | null;
   createdAt?: string;
   cancelDeadlineAt?: string;
   cancelledAt?: string | null;
@@ -168,9 +169,27 @@ export interface PaymentItem {
   platformCommissionUsd: number;
   courierShareUsd: number;
   refundedAmountUsd: number;
-  status: "held" | "released" | "refunded";
+  status:
+    | "pending_verification"
+    | "held"
+    | "succeeded"
+    | "captured"
+    | "settled"
+    | "released"
+    | "rejected"
+    | "expired"
+    | "cancelled"
+    | "refunded";
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ManualCardInfoResponse {
+  configured: boolean;
+  cardNumber: string;
+  cardHolder: string;
+  bankName: string;
+  paymentDeadlineMinutes: number;
 }
 
 export interface RestaurantPayoutRow {

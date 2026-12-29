@@ -169,12 +169,17 @@ export default function StandaloneAdminPage() {
         impact={s.impact}
         restaurants={s.restaurants}
         studentApplications={s.studentApplications}
+        orders={s.orders}
         payments={s.payments}
         weeklyPayouts={s.weeklyPayouts}
         disputes={s.disputes}
         voiceLogs={s.voiceLogs}
         auditLogs={s.auditLogs}
         resetBusy={s.resetBusy}
+        paymentActionBusy={s.paymentActionBusy}
+        onConfirmManualPayment={(orderId, note) => s.handleConfirmManualPayment(orderId, note)}
+        onRejectManualPayment={(orderId, reason) => s.handleRejectManualPayment(orderId, reason)}
+        onRefreshState={() => void s.refreshRemoteState()}
         onResolveDispute={(id, decision) => void s.handleResolveDispute(id, decision)}
         onUpdateRestaurantStatus={(id, status) => void s.handleUpdateRestaurantStatus(id, status)}
         onUpdateCommission={(id, rate) => void s.handleUpdateCommission(id, rate)}

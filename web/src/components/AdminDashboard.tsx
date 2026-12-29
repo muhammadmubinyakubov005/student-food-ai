@@ -2,26 +2,37 @@
 
 import { useState } from "react";
 import {
+  AlertTriangle,
   Bike,
   CheckCircle2,
   ClipboardList,
+  Clock,
   CreditCard,
   Download,
   Leaf,
+  Loader2,
   PhoneCall,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Sparkles,
   Store,
   Wallet,
+  XCircle,
 } from "lucide-react";
 import { CurrencyCode, formatMoney } from "@/lib/currency";
 import { I18N, Lang } from "@/lib/i18n";
+import {
+  computeDeadlineRemaining,
+  filterPendingVerificationOrders,
+  isPayoutEligiblePaymentStatus,
+} from "@/lib/manualPaymentFlow";
 import { ImpactCharts } from "./ImpactCharts";
 import {
   AuditLogItem,
   DisputeCase,
   ImpactMetrics,
+  OrderItem,
   PaymentItem,
   Restaurant,
   StudentApplication,
@@ -38,12 +49,17 @@ interface AdminDashboardProps {
   impact: ImpactMetrics;
   restaurants: Restaurant[];
   studentApplications: StudentApplication[];
+  orders?: OrderItem[];
   payments: PaymentItem[];
   weeklyPayouts: WeeklyPayoutSummary | null;
   disputes: DisputeCase[];
   voiceLogs: VoiceLogItem[];
   auditLogs: AuditLogItem[];
   resetBusy: boolean;
+  paymentActionBusy?: Record<string, "confirm" | "reject">;
+  onConfirmManualPayment?: (orderId: string, note?: string) => Promise<void> | void;
+  onRejectManualPayment?: (orderId: string, reason: string) => Promise<void> | void;
+  onRefreshState?: () => void;
   onResolveDispute: (disputeId: string, decision: "dismiss" | "approve_appeal" | "uphold") => void;
   onUpdateRestaurantStatus: (
     restaurantId: string,
@@ -65,12 +81,17 @@ export function AdminDashboard({
   impact,
   restaurants,
   studentApplications,
+  orders = [],
   payments,
   weeklyPayouts,
   disputes,
   voiceLogs,
   auditLogs,
   resetBusy,
+  paymentActionBusy = {},
+  onConfirmManualPayment,
+  onRejectManualPayment,
+  onRefreshState,
   onResolveDispute,
   onUpdateRestaurantStatus,
   onUpdateCommission,
@@ -84,6 +105,8 @@ export function AdminDashboard({
   const t = I18N[lang];
   const [section, setSection] = useState<AdminSection>("overview");
   const [commDrafts, setCommDrafts] = useState<Record<string, number>>({});
+  const [rejectReasons, setRejectReasons] = useState<Record<string, string>>({});
+  const pendingVerifications = filterPendingVerificationOrders(orders, payments);
 
   const kpis = [
     {
@@ -142,10 +165,10 @@ export function AdminDashboard({
     URL.revokeObjectURL(url);
   };
 
-  const navItems: Array<{ id: AdminSection; label: string }> = [
+  const navItems: Array<{ id: AdminSection; label: string; badge?: number }> = [
     { id: "overview", label: t.adminTabs.overview },
     { id: "approvals", label: t.adminTabs.approvals },
-    { id: "payments", label: t.adminTabs.payments },
+    { id: "payments", label: t.adminTabs.payments, badge: pendingVerifications.length },
     { id: "logs", label: t.adminTabs.logs },
   ];
 
@@ -167,6 +190,11 @@ export function AdminDashboard({
               }`}
             >
               {item.label}
+              {item.badge !== undefined && item.badge > 0 && (
+                <span className="ml-1.5 inline-flex items-center justify-center rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
+                  {item.badge}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -427,9 +455,187 @@ export function AdminDashboard({
         </div>
       )}
 
-      {/* SECTION 3: Payments, Gateways & Sunday Payout */}
+      {/* SECTION 3: Manual Card Verification Queue, Ledger & Sunday Payout */}
       {section === "payments" && (
         <div className="space-y-6">
+          {/* Dedicated Pending Verification Queue (Manual Card P2P) */}
+          <div className="rounded-2xl border border-amber-500/40 bg-slate-900/80 p-5">
+            <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="flex items-center gap-2 text-base font-semibold text-white">
+                  <AlertTriangle className="h-4 w-4 text-amber-400" />
+                  <span>
+                    {lang === "uz"
+                      ? `Kutilayotgan karta to'lovlari (${pendingVerifications.length})`
+                      : `Pending Manual Card Verifications (${pendingVerifications.length})`}
+                  </span>
+                </h3>
+                <p className="mt-0.5 text-xs text-amber-200/80">
+                  {lang === "uz"
+                    ? "Telegram xabari to'lov tasdig'i EMAS. Mablag' tushganini bank ilovasida tekshirib, faqat shu yerdan Confirm yoki Reject qiling."
+                    : "Telegram alerts are NOT payment confirmations. Verify bank receipt first, then Confirm or Reject here."}
+                </p>
+              </div>
+              {onRefreshState && (
+                <button
+                  type="button"
+                  onClick={onRefreshState}
+                  aria-label={lang === "uz" ? "Ro'yxatni yangilash" : "Refresh list"}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>{lang === "uz" ? "Yangilash" : "Refresh"}</span>
+                </button>
+              )}
+            </div>
+
+            {pendingVerifications.length === 0 ? (
+              <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-xs text-slate-400">
+                {lang === "uz"
+                  ? "Hozircha tasdiq kutayotgan karta to'lovlari yo'q."
+                  : "No pending manual card payments awaiting verification."}
+              </div>
+            ) : (
+              <div className="space-y-3 text-xs">
+                {pendingVerifications.map((item) => {
+                  const busyAction = paymentActionBusy[item.orderId];
+                  const isBusy = Boolean(busyAction);
+                  const dl = computeDeadlineRemaining(item.paymentDeadlineAt);
+                  const reasonVal = rejectReasons[item.orderId] ?? "";
+                  return (
+                    <div
+                      key={item.orderId}
+                      className="rounded-xl border border-amber-500/30 bg-slate-950/80 p-4"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-sm font-bold text-white">
+                              {item.orderCode}
+                            </span>
+                            <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-300">
+                              {item.paymentStatus}
+                            </span>
+                            {dl.hasDeadline && (
+                              <span className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-amber-200">
+                                <Clock className="h-3 w-3" />
+                                {dl.expired
+                                  ? lang === "uz"
+                                    ? "Muddat tugagan"
+                                    : "Expired"
+                                  : dl.formatted}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-slate-300">
+                            <span>{item.studentName}</span> · <span>{item.restaurantName}</span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                            <span className="text-slate-400">
+                              {lang === "uz" ? "To'lov cheki (ref):" : "Payment ref:"}{" "}
+                              <strong className="font-mono text-sky-300">{item.paymentRef}</strong>
+                            </span>
+                            <span className="text-slate-400">
+                              {lang === "uz" ? "Summa:" : "Amount:"}{" "}
+                              <strong className="text-emerald-400">
+                                {formatMoney(item.amountUsd, currency, uzsRate)} ({item.amountUsd.toFixed(2)} {item.currency})
+                              </strong>
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex w-full flex-col gap-2 sm:w-auto sm:items-end">
+                          <input
+                            type="text"
+                            maxLength={240}
+                            disabled={isBusy}
+                            aria-label={
+                              lang === "uz"
+                                ? `${item.orderCode} uchun rad etish sababi`
+                                : `Rejection reason for ${item.orderCode}`
+                            }
+                            value={reasonVal}
+                            onChange={(e) =>
+                              setRejectReasons((prev) => ({
+                                ...prev,
+                                [item.orderId]: e.target.value,
+                              }))
+                            }
+                            placeholder={
+                              lang === "uz"
+                                ? "Rad etish sababi (ixtiyoriy)"
+                                : "Rejection reason (optional)"
+                            }
+                            className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] text-white placeholder-slate-500 sm:w-56 disabled:opacity-50"
+                          />
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              disabled={isBusy || !onConfirmManualPayment}
+                              onClick={() => void onConfirmManualPayment?.(item.orderId)}
+                              aria-label={
+                                lang === "uz"
+                                  ? `${item.orderCode} to'lovini tasdiqlash`
+                                  : `Confirm payment for ${item.orderCode}`
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {busyAction === "confirm" ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                              )}
+                              <span>
+                                {busyAction === "confirm"
+                                  ? lang === "uz"
+                                    ? "Tasdiqlanmoqda..."
+                                    : "Confirming..."
+                                  : lang === "uz"
+                                  ? "Tasdiqlash (Confirm)"
+                                  : "Confirm"}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy || !onRejectManualPayment}
+                              onClick={() =>
+                                void onRejectManualPayment?.(
+                                  item.orderId,
+                                  reasonVal.trim() || "Payment not received or invalid reference"
+                                )
+                              }
+                              aria-label={
+                                lang === "uz"
+                                  ? `${item.orderCode} to'lovini rad etish`
+                                  : `Reject payment for ${item.orderCode}`
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs font-bold text-rose-300 hover:bg-rose-500/25 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {busyAction === "reject" ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <XCircle className="h-3.5 w-3.5" />
+                              )}
+                              <span>
+                                {busyAction === "reject"
+                                  ? lang === "uz"
+                                    ? "Rad etilmoqda..."
+                                    : "Rejecting..."
+                                  : lang === "uz"
+                                  ? "Rad etish (Reject)"
+                                  : "Reject"}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
             <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
               <div>
@@ -515,7 +721,7 @@ export function AdminDashboard({
                             <span className="text-[11px] text-slate-500">
                               {t.adminPayments.refundedBadge}
                             </span>
-                          ) : (
+                          ) : isPayoutEligiblePaymentStatus(p.status) ? (
                             <button
                               type="button"
                               onClick={() => onRefundOrder(p.orderId)}
@@ -523,6 +729,8 @@ export function AdminDashboard({
                             >
                               {t.adminPayments.refundBtn}
                             </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-500">—</span>
                           )}
                         </td>
                       </tr>
