@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test:ws": "node -e \"const {execFileSync}=require('child_process');const fs=require('fs');try{execFileSync('npx',['tsc','--module','commonjs','--moduleResolution','node','--target','ES2022','--esModuleInterop','--strict','--skipLibCheck','--outDir','.tmp-ws-test','src/lib/dashboardWsClient.ts','tests/dashboard-ws-ticket.test.ts'],{stdio:'inherit',shell:process.platform==='win32'});execFileSync(process.execPath,['--test','.tmp-ws-test/tests/dashboard-ws-ticket.test.js'],{stdio:'inherit'});}finally{fs.rmSync('.tmp-ws-test',{recursive:true,force:true});}\""
+    "test:ws": "node -e \"const {execFileSync}=require('child_process');const fs=require('fs');try{execFileSync('npx',['tsc','--module','commonjs','--moduleResolution','node','--target','ES2022','--esModuleInterop','--strict','--skipLibCheck','--outDir','.tmp-ws-test','src/lib/dashboardWsClient.ts','tests/dashboard-ws-ticket.test.ts'],{stdio:'inherit',shell:process.platform==='win32'});execFileSync(process.execPath,['--test','.tmp-ws-test/tests/dashboard-ws-ticket.test.js'],{stdio:'inherit'});}finally{fs.rmSync('.tmp-ws-test',{recursive:true,force:true});}\"",
+    "test:manual-payment": "node -e \"const {execFileSync}=require('child_process');const fs=require('fs');try{execFileSync('npx',['tsc','--module','commonjs','--moduleResolution','node','--target','ES2022','--esModuleInterop','--strict','--skipLibCheck','--outDir','.tmp-manual-payment-test','src/lib/types.ts','src/lib/manualPaymentFlow.ts','tests/manual-card-payment-frontend.test.ts'],{stdio:'inherit',shell:process.platform==='win32'});execFileSync(process.execPath,['--test','.tmp-manual-payment-test/tests/manual-card-payment-frontend.test.js'],{stdio:'inherit'});}finally{fs.rmSync('.tmp-manual-payment-test',{recursive:true,force:true});}\""
   },
   "dependencies": {
     "@supabase/supabase-js": "2.49.0",
