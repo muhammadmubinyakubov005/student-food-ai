@@ -48,6 +48,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
+      NODE_ENV: test
       DATABASE_URL: postgresql://postgres:postgres_ci_password@127.0.0.1:5432/student_food_test?sslmode=disable
     steps:
       - uses: actions/checkout@v4
@@ -79,6 +80,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
+      NODE_ENV: test
       DATABASE_URL: postgresql://postgres:postgres_ci_password@127.0.0.1:5432/student_food_pg17_test?sslmode=disable
     steps:
       - uses: actions/checkout@v4
@@ -100,6 +102,10 @@ jobs:
       - run: npx tsx --test tests/009-manual-payment-outbox-pg17.test.ts
       - run: npx tsx --test tests/manual-card-payment-api-pg17.test.ts
       - run: npx tsx --test tests/telegram-outbox-and-webhook-guard-pg17.test.ts
+      - name: Run Migration 010 & Click UZS Settlement PG17 Suite (isolated DB)
+        run: |
+          node -e "import('pg').then(async ({ Client }) => { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query('CREATE DATABASE student_food_pg17_010'); await c.end(); })"
+          DATABASE_URL="postgresql://postgres:postgres_ci_password@127.0.0.1:5432/student_food_pg17_010?sslmode=disable" npm run test:010-pg17
 
   web:
     name: Web Frontend (Lint, Typecheck, Build)

@@ -1,6 +1,11 @@
 import crypto from "node:crypto";
 import { Router } from "express";
-import { getPaymentSecrets, isProductionEnv } from "../config.js";
+import { getClickConfig, getPaymentSecrets, isProductionEnv } from "../config.js";
+import {
+  CLICK_ERROR,
+  CLICK_SHOP_API_RESPONSE_HTTP_STATUS,
+  parseAndVerifyClickCallback,
+} from "../payments/clickProtocol.js";
 import { isPgConfigured } from "../db/pool.js";
 import { pgRepo } from "../db/repository.js";
 import { parseWithZod, refundOrderSchema } from "../db/schemas.js";
@@ -307,9 +312,78 @@ export function createPaymentsRouter(broadcastState: () => void): Router {
    * Click Shop API Webhook (action=0 Prepare, action=1 Complete) — fail-closed signature check
    */
   router.post("/api/payments/click/webhook", async (req, res) => {
+    const { clickSecret, enforceClick } = getPaymentSecrets();
+    const clickCfg = getClickConfig();
+
+    // Migration 010 Click UZS Attempt Model path (fail-closed, BigInt tiyin, verified MD5)
+    let clickSchemaReady = false;
+    if (isPgConfigured()) {
+      try {
+        clickSchemaReady = await pgRepo.hasClickSettlementSchemaReady();
+      } catch {
+        // Fail closed on DB inspection error without leaking internal details
+        res.status(503).json({
+          error: CLICK_ERROR.FAILED_TO_UPDATE,
+          error_note: "Click settlement schema check unavailable",
+        });
+        return;
+      }
+    }
+
+    if (clickSchemaReady) {
+      const parsed = parseAndVerifyClickCallback((req.body ?? {}) as Record<string, unknown>, {
+        clickSecret,
+        enforceSignature: enforceClick,
+        allowedServiceIds: clickCfg.allowedServiceIds,
+      });
+      if (!parsed.ok) {
+        res.status(CLICK_SHOP_API_RESPONSE_HTTP_STATUS).json(parsed.response);
+        return;
+      }
+
+      try {
+        const out =
+          parsed.callback.action === 0
+            ? await pgRepo.prepareClickPayment(parsed.callback)
+            : await pgRepo.completeClickPayment(parsed.callback);
+        if (parsed.callback.action === 1) {
+          broadcastState();
+        }
+        res.status(CLICK_SHOP_API_RESPONSE_HTTP_STATUS).json(out);
+        return;
+      } catch {
+        res.status(CLICK_SHOP_API_RESPONSE_HTTP_STATUS).json({
+          click_trans_id: parsed.callback.clickTransId,
+          merchant_trans_id: parsed.callback.merchantTransId,
+          error: CLICK_ERROR.FAILED_TO_UPDATE,
+          error_note: "Failed to process Click callback",
+        });
+        return;
+      }
+    }
+
+    // P1-1 / P2-1 Fail-closed guard: NEVER enter legacy pre-010 fallback in production,
+    // staging, unset/empty/unknown environments, or when CLICK_ENFORCE_SIGNATURE=true.
+    const nodeEnv = (process.env.NODE_ENV ?? "").trim().toLowerCase();
+    const isVerifiedNonProd =
+      !isProductionEnv() && (nodeEnv === "test" || nodeEnv === "development");
+    const explicitClickEnforce =
+      (process.env.CLICK_ENFORCE_SIGNATURE ?? "").trim().toLowerCase() === "true";
+
+    if (isProductionEnv() || !isVerifiedNonProd || explicitClickEnforce) {
+      res.status(503).json({
+        error: CLICK_ERROR.FAILED_TO_UPDATE,
+        error_note: "Click settlement schema 010 is required",
+      });
+      return;
+    }
+
+    // Legacy pre-010 compatibility path (strictly unreachable in production or enforced mode;
+    // retained only for isolated local/CI PG16 pre-010 regression tests).
     const clickTransId = String(req.body?.click_trans_id ?? "").trim();
     const serviceId = String(req.body?.service_id ?? "").trim();
     const merchantTransId = String(req.body?.merchant_trans_id ?? "").trim();
+    const merchantPrepareIdRaw = String(req.body?.merchant_prepare_id ?? "").trim();
     const amountRaw = req.body?.amount;
     const action = Number(req.body?.action ?? 1);
     const signTime = String(req.body?.sign_time ?? "").trim();
@@ -334,10 +408,12 @@ export function createPaymentsRouter(broadcastState: () => void): Router {
       return;
     }
 
-    const { clickSecret, enforceClick } = getPaymentSecrets();
     let signatureValid = false;
     if (clickSecret && signString) {
-      const digestInput = `${clickTransId}${serviceId}${clickSecret}${merchantTransId}${String(amountRaw ?? "")}${action}${signTime}`;
+      const digestInput =
+        action === 1 && merchantPrepareIdRaw
+          ? `${clickTransId}${serviceId}${clickSecret}${merchantTransId}${merchantPrepareIdRaw}${String(amountRaw ?? "")}${action}${signTime}`
+          : `${clickTransId}${serviceId}${clickSecret}${merchantTransId}${String(amountRaw ?? "")}${action}${signTime}`;
       const expectedMd5 = crypto.createHash("md5").update(digestInput).digest("hex");
       signatureValid = timingSafeEqualStr(expectedMd5.toLowerCase(), signString.toLowerCase());
     }

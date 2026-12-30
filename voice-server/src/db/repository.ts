@@ -1,7 +1,16 @@
 import crypto from "node:crypto";
 import type { PoolClient } from "pg";
 import { getDbPool, withTransaction } from "./pool.js";
-import { getManualCardConfig } from "../config.js";
+import { getClickConfig, getManualCardConfig } from "../config.js";
+import {
+  CLICK_ERROR,
+  type ValidatedClickCallback,
+} from "../payments/clickProtocol.js";
+import {
+  convertUsdCentsToUzsTiyin,
+  parseFxRateToMicros,
+  parseUsdToCents,
+} from "../payments/money.js";
 import { assertValidOrderTransition, OrderLifecycleStatus } from "./orderLifecycle.js";
 import {
   calculateDynamicPrice,
@@ -15,6 +24,8 @@ const VALID_ROLES = new Set<AuthRole>(["student", "courier", "restaurant", "admi
 const PAYOUT_ELIGIBLE_PAYMENT_STATUSES = new Set(["held", "succeeded", "captured", "settled"]);
 const NON_REFUNDABLE_PAYMENT_STATUSES = new Set([
   "pending_verification",
+  "pending_gateway",
+  "prepared",
   "rejected",
   "expired",
   "cancelled",
@@ -188,6 +199,19 @@ async function hasManualPaymentSchema(q: {
      ) AS has009`
   );
   return Boolean(rows[0]?.has009);
+}
+
+async function hasClickSettlementSchema(q: {
+  query: <T extends Record<string, unknown>>(sql: string, params?: unknown[]) => Promise<{ rows: T[] }>;
+}): Promise<boolean> {
+  const { rows } = await q.query<{ has010: boolean }>(
+    `SELECT (
+       to_regclass('public.click_payment_attempts') IS NOT NULL
+       AND to_regclass('public.fx_rates') IS NOT NULL
+       AND to_regclass('public.seq_click_merchant_prepare_id') IS NOT NULL
+     ) AS has010`
+  );
+  return Boolean(rows[0]?.has010);
 }
 
 export class PgMarketplaceRepository {
@@ -2854,7 +2878,9 @@ export class PgMarketplaceRepository {
         const orderCode = `SF-${crypto.randomInt(1000, 9999)}-${suffix.slice(0, 3)}`;
         const pickupQrCode = `QR-${orderCode}-${suffix}`;
         const has009 = await hasManualPaymentSchema(client);
+        const has010 = has009 && (await hasClickSettlementSchema(client));
         const isManualCardFlow = input.paymentMethod === "card_p2p" && has009;
+        const isClickGatewayFlow = input.paymentMethod === "click" && has010;
         const cleanPaymentRef = (input.paymentRef ?? "").trim();
 
         if (isManualCardFlow && cleanPaymentRef.length < 4) {
@@ -2865,18 +2891,41 @@ export class PgMarketplaceRepository {
           );
         }
 
-        const initialStatus: OrderLifecycleStatus = isManualCardFlow
-          ? "pending_payment"
-          : input.fulfillmentMode === "student_delivery"
-          ? "batched_for_courier"
-          : "reserved";
-        const deadlineMinutes = getManualCardConfig().paymentDeadlineMinutes;
-        const paymentDeadlineAt = isManualCardFlow
-          ? new Date(nowMs + deadlineMinutes * 60_000).toISOString()
-          : null;
-        const cancelDeadlineAt = isManualCardFlow
-          ? null
-          : new Date(nowMs + ORDER_CANCEL_WINDOW_MS).toISOString();
+        // Fail-closed FX rate snapshot BEFORE deducting stock for Click UZS orders
+        let clickFxSnapshot: {
+          rateStr: string;
+          source: string;
+          settlementAmountTiyin: bigint;
+        } | null = null;
+        if (isClickGatewayFlow) {
+          const fx = await this.getActiveFxRate(client);
+          const usdCents = parseUsdToCents(totalPaid.toFixed(2));
+          const fxRateMicros = parseFxRateToMicros(fx.rate);
+          const settlementAmountTiyin = convertUsdCentsToUzsTiyin(usdCents, fxRateMicros);
+          clickFxSnapshot = {
+            rateStr: fx.rate,
+            source: fx.source,
+            settlementAmountTiyin,
+          };
+        }
+
+        const initialStatus: OrderLifecycleStatus =
+          isManualCardFlow || isClickGatewayFlow
+            ? "pending_payment"
+            : input.fulfillmentMode === "student_delivery"
+            ? "batched_for_courier"
+            : "reserved";
+        const deadlineMinutes = isClickGatewayFlow
+          ? getClickConfig().paymentDeadlineMinutes
+          : getManualCardConfig().paymentDeadlineMinutes;
+        const paymentDeadlineAt =
+          isManualCardFlow || isClickGatewayFlow
+            ? new Date(nowMs + deadlineMinutes * 60_000).toISOString()
+            : null;
+        const cancelDeadlineAt =
+          isManualCardFlow || isClickGatewayFlow
+            ? null
+            : new Date(nowMs + ORDER_CANCEL_WINDOW_MS).toISOString();
 
         // 4. Decrement stock atomically
         const nextQty = Number(batch.remaining_qty) - input.quantity;
@@ -2889,7 +2938,47 @@ export class PgMarketplaceRepository {
         );
 
         // 5. Insert order
-        const ordRes = isManualCardFlow
+        const ordRes = isClickGatewayFlow && clickFxSnapshot
+          ? await client.query(
+              `INSERT INTO public.orders (
+                 order_code, student_id, restaurant_id, fulfillment_mode, bring_own_container,
+                 food_subtotal_usd, eco_discount_usd, delivery_fee_usd, total_paid_usd,
+                 pickup_qr_code, delivery_pin, status, escrow_state, source_channel,
+                 payment_method, payment_ref, payment_deadline_at, cancel_deadline_at, idempotency_key,
+                 settlement_currency, settlement_amount_minor,
+                 fx_rate_uzs_per_usd, fx_rate_source, fx_rate_captured_at
+               )
+               VALUES (
+                 $1, $2, $3, $4::public.fulfillment_mode, $5,
+                 $6, $7, $8, $9,
+                 $10, $11, $12::public.order_status, 'held', $13,
+                 'click', NULL, $14::timestamptz, NULL, $15,
+                 'UZS', $16::bigint,
+                 $17::numeric, $18, NOW()
+               )
+               RETURNING *`,
+              [
+                orderCode,
+                student.id,
+                batch.restaurant_id,
+                input.fulfillmentMode,
+                ecoBonus,
+                foodSubtotal,
+                ecoDiscount,
+                deliveryFee,
+                totalPaid,
+                pickupQrCode,
+                pin,
+                initialStatus,
+                input.sourceChannel,
+                paymentDeadlineAt,
+                input.idempotencyKey ?? null,
+                clickFxSnapshot.settlementAmountTiyin.toString(),
+                clickFxSnapshot.rateStr,
+                clickFxSnapshot.source,
+              ]
+            )
+          : isManualCardFlow
           ? await client.query(
               `INSERT INTO public.orders (
                  order_code, student_id, restaurant_id, fulfillment_mode, bring_own_container,
@@ -2967,9 +3056,33 @@ export class PgMarketplaceRepository {
           [order.id, batch.id, input.quantity, priceInfo.currentPrice, foodSubtotal]
         );
 
-        // 7. Insert payment (+ outbox in same tx for manual card_p2p, or escrow hold for immediate methods)
+        // 7. Insert payment (+ outbox in same tx for manual card_p2p, pending_gateway for Click, or escrow hold)
         const txId = cleanPaymentRef ? `P2P-${orderCode}` : `ESC-${orderCode}`;
-        if (isManualCardFlow) {
+        if (isClickGatewayFlow && clickFxSnapshot) {
+          // Click: pending_gateway, provider_tx_id MUST remain NULL until winning Complete,
+          // NO fake ESC transaction ID, NO order_escrow_hold ledger entry yet.
+          await client.query(
+            `INSERT INTO public.payments (
+               order_id, provider, provider_tx_id, amount_usd, currency, status,
+               settlement_currency, settlement_amount_minor
+             )
+             VALUES ($1, 'click', NULL, $2, 'UZS', 'pending_gateway', 'UZS', $3::bigint)`,
+            [order.id, totalPaid, clickFxSnapshot.settlementAmountTiyin.toString()]
+          );
+          await insertAudit(client, {
+            actorUserId: userId,
+            entityType: "order",
+            entityId: order.id as string,
+            action: "FX_RATE_SNAPSHOTTED",
+            payload: {
+              orderCode,
+              settlementCurrency: "UZS",
+              settlementAmountMinor: clickFxSnapshot.settlementAmountTiyin.toString(),
+              fxRateUzsPerUsd: clickFxSnapshot.rateStr,
+              fxRateSource: clickFxSnapshot.source,
+            },
+          });
+        } else if (isManualCardFlow) {
           await client.query(
             `INSERT INTO public.payments (order_id, provider, provider_tx_id, amount_usd, currency, status)
              VALUES ($1, $2, $3, $4, 'USD', 'pending_verification')`,
@@ -3331,15 +3444,562 @@ export class PgMarketplaceRepository {
     }
   }
 
-  async expirePendingManualPayments(limit = 50): Promise<{ expiredCount: number; orderIds: string[] }> {
+  // --------------------------------------------------------------------------
+  // CLICK UZS SETTLEMENT, FX RATE GOVERNANCE & ATTEMPT STATE MACHINE (MIG 010)
+  // Canonical Lock Order:
+  //   orders -> payments -> click_payment_attempts (ORDER BY id ASC) -> food_batches (ORDER BY id ASC)
+  // --------------------------------------------------------------------------
+  async hasClickSettlementSchemaReady(): Promise<boolean> {
+    const pool = getDbPool();
+    if (!pool) return false;
+    return hasClickSettlementSchema(pool);
+  }
+
+  private async getActiveFxRate(client: PoolClient): Promise<{ id: string; rate: string; source: string }> {
+    const { rows } = await client.query<{ id: string; rate: string; source: string }>(
+      `SELECT id, rate::text AS rate, source
+       FROM public.fx_rates
+       WHERE base_currency = 'USD'
+         AND quote_currency = 'UZS'
+         AND is_active = TRUE
+         AND effective_from <= NOW()
+         AND expires_at > NOW()
+       ORDER BY effective_from DESC, created_at DESC, id DESC
+       LIMIT 1`
+    );
+    if (rows.length === 0) {
+      throw new HttpError(
+        503,
+        "FX_RATE_UNAVAILABLE",
+        "Faol va tasdiqlangan USD/UZS valyuta kursi mavjud emas."
+      );
+    }
+    return rows[0];
+  }
+
+  async publishFxRate(
+    adminActor: AuthActor,
+    input: {
+      rate: string;
+      source: "cbu_official" | "admin_manual";
+      effectiveFrom: string;
+      expiresAt: string;
+      reason: string;
+    }
+  ): Promise<{ id: string }> {
+    if (!adminActor.authenticated || !adminActor.isActive || adminActor.role !== "admin") {
+      throw new HttpError(403, "ADMIN_REQUIRED", "Faqat faol admin FX kursini e'lon qila oladi.");
+    }
+    const authMode = adminActor.authMode === "supabase_jwt" ? "supabase_jwt" : "admin_api_key";
+    const adminUserId =
+      authMode === "supabase_jwt" && adminActor.userId && isUuid(adminActor.userId)
+        ? adminActor.userId
+        : null;
     try {
       return await withTransaction(async (client) => {
+        const { rows } = await client.query<{ id: string }>(
+          `SELECT public.admin_publish_fx_rate(
+             $1::numeric(14,4),
+             $2::text,
+             $3::timestamptz,
+             $4::timestamptz,
+             $5::uuid,
+             $6::text,
+             $7::text
+           ) AS id`,
+          [
+            input.rate,
+            input.source,
+            input.effectiveFrom,
+            input.expiresAt,
+            adminUserId,
+            authMode,
+            input.reason,
+          ]
+        );
+        return { id: rows[0].id };
+      });
+    } catch (err) {
+      mapPgError(err);
+    }
+  }
+
+  async deactivateFxRate(
+    adminActor: AuthActor,
+    fxRateId: string,
+    reason: string
+  ): Promise<{ deactivated: boolean }> {
+    if (!adminActor.authenticated || !adminActor.isActive || adminActor.role !== "admin") {
+      throw new HttpError(403, "ADMIN_REQUIRED", "Faqat faol admin FX kursini o'chira oladi.");
+    }
+    const authMode = adminActor.authMode === "supabase_jwt" ? "supabase_jwt" : "admin_api_key";
+    const adminUserId =
+      authMode === "supabase_jwt" && adminActor.userId && isUuid(adminActor.userId)
+        ? adminActor.userId
+        : null;
+    try {
+      return await withTransaction(async (client) => {
+        const { rows } = await client.query<{ deactivated: boolean }>(
+          `SELECT public.admin_deactivate_fx_rate($1::uuid, $2::uuid, $3::text, $4::text) AS deactivated`,
+          [fxRateId, adminUserId, authMode, reason]
+        );
+        return { deactivated: Boolean(rows[0]?.deactivated) };
+      });
+    } catch (err) {
+      mapPgError(err);
+    }
+  }
+
+  async prepareClickPayment(callback: ValidatedClickCallback): Promise<Record<string, unknown>> {
+    const mkErr = (error: number, errorNote: string) => ({
+      click_trans_id: callback.clickTransId,
+      merchant_trans_id: callback.merchantTransId,
+      error,
+      error_note: errorNote,
+    });
+
+    return withTransaction(async (client) => {
+      // 1. Canonical lock step 1: orders
+      const ordRes = await client.query(
+        `SELECT * FROM public.orders WHERE order_code = $1 FOR UPDATE`,
+        [callback.merchantTransId]
+      );
+      if (ordRes.rows.length === 0) {
+        return mkErr(CLICK_ERROR.USER_OR_ORDER_NOT_FOUND, "Order does not exist");
+      }
+      const ord = ordRes.rows[0];
+
+      // Guard: strictly Click + UZS orders only (never touch card_p2p / payme / legacy USD)
+      if (
+        String(ord.payment_method ?? "") !== "click" ||
+        String(ord.settlement_currency ?? "") !== "UZS" ||
+        ord.settlement_amount_minor === null ||
+        ord.settlement_amount_minor === undefined
+      ) {
+        return mkErr(CLICK_ERROR.ERROR_IN_REQUEST, "Payment method or currency mismatch");
+      }
+
+      // 2. Canonical lock step 2: payments
+      const payRes = await client.query(
+        `SELECT * FROM public.payments WHERE order_id = $1 FOR UPDATE`,
+        [ord.id]
+      );
+      if (payRes.rows.length === 0) {
+        return mkErr(CLICK_ERROR.USER_OR_ORDER_NOT_FOUND, "Payment record not found");
+      }
+      const pay = payRes.rows[0];
+
+      // 3. Canonical lock step 3: click_payment_attempts ORDER BY id ASC
+      const attemptsRes = await client.query(
+        `SELECT * FROM public.click_payment_attempts
+         WHERE order_id = $1
+         ORDER BY id ASC
+         FOR UPDATE`,
+        [ord.id]
+      );
+      const existingAttempt = attemptsRes.rows.find(
+        (a) => String(a.click_trans_id) === callback.clickTransId
+      );
+
+      // Deterministic Precedence Rule 1: Already paid -> -4 (zero mutation)
+      const ordStatus = String(ord.status);
+      const payStatus = String(pay.status ?? "");
+      const isPaid =
+        PAYOUT_ELIGIBLE_PAYMENT_STATUSES.has(payStatus) ||
+        payStatus === "released" ||
+        ["confirmed", "batched_for_courier", "courier_assigned", "picked_up", "delivered"].includes(
+          ordStatus
+        );
+      if (isPaid) {
+        return mkErr(CLICK_ERROR.ALREADY_PAID, "Already paid");
+      }
+
+      // Deterministic Precedence Rule 2: Cancelled / expired / refunded -> -9 (zero mutation)
+      const isTerminated =
+        ["cancelled", "expired", "refunded"].includes(ordStatus) ||
+        ["cancelled", "expired", "rejected", "refunded"].includes(payStatus);
+      if (isTerminated) {
+        return mkErr(CLICK_ERROR.TRANSACTION_CANCELLED, "Transaction cancelled");
+      }
+
+      // Verify exact BigInt tiyin amount match
+      const expectedTiyin = BigInt(String(ord.settlement_amount_minor));
+      if (callback.amountTiyin !== expectedTiyin) {
+        return mkErr(CLICK_ERROR.INCORRECT_AMOUNT, "Incorrect parameter amount");
+      }
+
+      // Deterministic Precedence Rule 3: Prepare after payment_deadline_at -> atomic expiry + -9
+      const deadlineAt = ord.payment_deadline_at ? new Date(ord.payment_deadline_at as Date).getTime() : null;
+      if (deadlineAt === null || Date.now() >= deadlineAt) {
+        await client.query(
+          `UPDATE public.payments
+           SET status = 'expired', gateway_cancelled_at = NOW(), updated_at = NOW()
+           WHERE id = $1 AND status IN ('pending_gateway', 'prepared')`,
+          [pay.id]
+        );
+        await client.query(
+          `UPDATE public.click_payment_attempts
+           SET status = 'expired', cancelled_at = NOW()
+           WHERE order_id = $1 AND status = 'prepared'`,
+          [ord.id]
+        );
+        const expOrd = await client.query(
+          `UPDATE public.orders
+           SET status = 'expired'::public.order_status,
+               escrow_state = 'refunded'::public.escrow_status,
+               inventory_restored_at = NOW()
+           WHERE id = $1 AND status = 'pending_payment' AND inventory_restored_at IS NULL
+           RETURNING id`,
+          [ord.id]
+        );
+        if (expOrd.rowCount === 1) {
+          // Canonical lock step 4: food_batches ORDER BY id ASC
+          await this.restoreOrderBatchesLocked(client, ord.id as string);
+        }
+        await insertAudit(client, {
+          actorUserId: null,
+          entityType: "order",
+          entityId: ord.id as string,
+          action: "CLICK_PAYMENT_EXPIRED_ON_PREPARE",
+          payload: { orderCode: ord.order_code, clickTransId: callback.clickTransId },
+        });
+        return mkErr(CLICK_ERROR.TRANSACTION_CANCELLED, "Transaction cancelled");
+      }
+
+      // Deterministic Precedence Rule 4 & 5: Existing attempt for same click_trans_id
+      if (existingAttempt) {
+        if (String(existingAttempt.status) === "superseded") {
+          return mkErr(CLICK_ERROR.TRANSACTION_CANCELLED, "Transaction cancelled");
+        }
+        if (
+          String(existingAttempt.status) === "prepared" &&
+          String(existingAttempt.service_id) === callback.serviceId &&
+          BigInt(String(existingAttempt.amount_tiyin)) === callback.amountTiyin
+        ) {
+          return existingAttempt.prepare_response as Record<string, unknown>;
+        }
+        return mkErr(CLICK_ERROR.ERROR_IN_REQUEST, "Conflicting attempt parameters");
+      }
+
+      // Ensure click_trans_id does not belong to another order
+      const otherAttempt = await client.query(
+        `SELECT order_id FROM public.click_payment_attempts WHERE click_trans_id = $1 LIMIT 1`,
+        [callback.clickTransId]
+      );
+      if (otherAttempt.rows.length > 0 && otherAttempt.rows[0].order_id !== ord.id) {
+        return mkErr(CLICK_ERROR.ERROR_IN_REQUEST, "click_trans_id belongs to another order");
+      }
+
+      // Deterministic Precedence Rule 6: Supersede any prior open prepared attempt & allocate new ID
+      await client.query(
+        `UPDATE public.click_payment_attempts
+         SET status = 'superseded', cancelled_at = NOW()
+         WHERE order_id = $1 AND status = 'prepared'`,
+        [ord.id]
+      );
+
+      const seqRes = await client.query<{ next_id: number }>(
+        `SELECT nextval('public.seq_click_merchant_prepare_id')::int AS next_id`
+      );
+      const merchantPrepareId = seqRes.rows[0].next_id;
+
+      const prepareResponse = {
+        click_trans_id: callback.clickTransId,
+        merchant_trans_id: callback.merchantTransId,
+        merchant_prepare_id: merchantPrepareId,
+        error: CLICK_ERROR.SUCCESS,
+        error_note: "Success",
+      };
+
+      await client.query(
+        `INSERT INTO public.click_payment_attempts (
+           order_id, payment_id, click_trans_id, click_paydoc_id,
+           merchant_trans_id, service_id, merchant_prepare_id,
+           amount_tiyin, sign_time, status, prepare_response
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::bigint, $9, 'prepared', $10::jsonb)`,
+        [
+          ord.id,
+          pay.id,
+          callback.clickTransId,
+          callback.clickPaydocId,
+          callback.merchantTransId,
+          callback.serviceId,
+          merchantPrepareId,
+          callback.amountTiyin.toString(),
+          callback.signTime,
+          JSON.stringify(prepareResponse),
+        ]
+      );
+
+      // Option A (P2-1): transition payment atomically to 'prepared' alongside attempt creation
+      // (remains strictly outside PAYOUT_ELIGIBLE_PAYMENT_STATUSES and inside NON_REFUNDABLE_PAYMENT_STATUSES)
+      await client.query(
+        `UPDATE public.payments
+         SET status = 'prepared', updated_at = NOW()
+         WHERE id = $1 AND status IN ('pending_gateway', 'prepared')`,
+        [pay.id]
+      );
+
+      await insertAudit(client, {
+        actorUserId: null,
+        entityType: "payment",
+        entityId: pay.id as string,
+        action: "CLICK_PREPARE_CREATED",
+        payload: {
+          orderCode: ord.order_code,
+          clickTransId: callback.clickTransId,
+          merchantPrepareId,
+          amountTiyin: callback.amountTiyin.toString(),
+        },
+      });
+
+      return prepareResponse;
+    });
+  }
+
+  async completeClickPayment(callback: ValidatedClickCallback): Promise<Record<string, unknown>> {
+    const mkErr = (error: number, errorNote: string) => ({
+      click_trans_id: callback.clickTransId,
+      merchant_trans_id: callback.merchantTransId,
+      error,
+      error_note: errorNote,
+    });
+
+    return withTransaction(async (client) => {
+      // 1. Canonical lock step 1: orders
+      const ordRes = await client.query(
+        `SELECT o.*, s.user_id AS student_user_id
+         FROM public.orders o
+         JOIN public.students s ON s.id = o.student_id
+         WHERE o.order_code = $1
+         FOR UPDATE OF o`,
+        [callback.merchantTransId]
+      );
+      if (ordRes.rows.length === 0) {
+        return mkErr(CLICK_ERROR.USER_OR_ORDER_NOT_FOUND, "Order does not exist");
+      }
+      const ord = ordRes.rows[0];
+
+      if (
+        String(ord.payment_method ?? "") !== "click" ||
+        String(ord.settlement_currency ?? "") !== "UZS" ||
+        ord.settlement_amount_minor === null ||
+        ord.settlement_amount_minor === undefined
+      ) {
+        return mkErr(CLICK_ERROR.ERROR_IN_REQUEST, "Payment method or currency mismatch");
+      }
+
+      // 2. Canonical lock step 2: payments
+      const payRes = await client.query(
+        `SELECT * FROM public.payments WHERE order_id = $1 FOR UPDATE`,
+        [ord.id]
+      );
+      if (payRes.rows.length === 0) {
+        return mkErr(CLICK_ERROR.USER_OR_ORDER_NOT_FOUND, "Payment record not found");
+      }
+      const pay = payRes.rows[0];
+
+      // 3. Canonical lock step 3: click_payment_attempts ORDER BY id ASC
+      const attemptsRes = await client.query(
+        `SELECT * FROM public.click_payment_attempts
+         WHERE order_id = $1
+         ORDER BY id ASC
+         FOR UPDATE`,
+        [ord.id]
+      );
+
+      // Deterministic Precedence Rule 1: Already paid -> -4 (zero mutation)
+      const ordStatus = String(ord.status);
+      const payStatus = String(pay.status ?? "");
+      const isPaid =
+        PAYOUT_ELIGIBLE_PAYMENT_STATUSES.has(payStatus) ||
+        payStatus === "released" ||
+        ["confirmed", "batched_for_courier", "courier_assigned", "picked_up", "delivered"].includes(
+          ordStatus
+        );
+      if (isPaid) {
+        return mkErr(CLICK_ERROR.ALREADY_PAID, "Already paid");
+      }
+
+      // Deterministic Precedence Rule 2: Cancelled / expired / refunded -> -9 (zero mutation)
+      const isTerminated =
+        ["cancelled", "expired", "refunded"].includes(ordStatus) ||
+        ["cancelled", "expired", "rejected", "refunded"].includes(payStatus);
+      if (isTerminated) {
+        return mkErr(CLICK_ERROR.TRANSACTION_CANCELLED, "Transaction cancelled");
+      }
+
+      // Locate matching attempt by click_trans_id + merchant_prepare_id + service_id
+      const attempt = attemptsRes.rows.find(
+        (a) =>
+          String(a.click_trans_id) === callback.clickTransId &&
+          Number(a.merchant_prepare_id) === callback.merchantPrepareId &&
+          String(a.service_id) === callback.serviceId
+      );
+      if (!attempt) {
+        return mkErr(CLICK_ERROR.TRANSACTION_NOT_FOUND, "Transaction does not exist");
+      }
+
+      // Deterministic Precedence Rule 4: Superseded / non-prepared attempt -> -9 (zero mutation)
+      if (String(attempt.status) !== "prepared") {
+        return mkErr(CLICK_ERROR.TRANSACTION_CANCELLED, "Transaction cancelled");
+      }
+
+      // Exact BigInt amount match
+      const expectedTiyin = BigInt(String(ord.settlement_amount_minor));
+      if (callback.amountTiyin !== expectedTiyin) {
+        return mkErr(CLICK_ERROR.INCORRECT_AMOUNT, "Incorrect parameter amount");
+      }
+
+      // Negative Click error code -> cancel payment + order + single-restore stock + return -9
+      if (callback.errorCode < 0) {
+        const cancelResp = mkErr(CLICK_ERROR.TRANSACTION_CANCELLED, "Transaction cancelled");
+        await client.query(
+          `UPDATE public.payments
+           SET status = 'cancelled',
+               gateway_cancelled_at = NOW(),
+               gateway_error_code = $2,
+               updated_at = NOW()
+           WHERE id = $1`,
+          [pay.id, callback.errorCode]
+        );
+        await client.query(
+          `UPDATE public.click_payment_attempts
+           SET status = 'cancelled',
+               cancelled_at = NOW(),
+               gateway_error_code = $2,
+               complete_response = $3::jsonb
+           WHERE id = $1`,
+          [attempt.id, callback.errorCode, JSON.stringify(cancelResp)]
+        );
+        const cancOrd = await client.query(
+          `UPDATE public.orders
+           SET status = 'cancelled'::public.order_status,
+               escrow_state = 'refunded'::public.escrow_status,
+               cancelled_at = NOW(),
+               inventory_restored_at = NOW()
+           WHERE id = $1
+             AND status = 'pending_payment'
+             AND inventory_restored_at IS NULL
+           RETURNING id`,
+          [ord.id]
+        );
+        let restoredBatches = 0;
+        if (cancOrd.rowCount === 1) {
+          // Canonical lock step 4: food_batches ORDER BY id ASC
+          restoredBatches = await this.restoreOrderBatchesLocked(client, ord.id as string);
+        }
+        await insertAudit(client, {
+          actorUserId: null,
+          entityType: "payment",
+          entityId: pay.id as string,
+          action: "CLICK_PAYMENT_CANCELLED",
+          payload: {
+            orderCode: ord.order_code,
+            clickTransId: callback.clickTransId,
+            gatewayErrorCode: callback.errorCode,
+            restoredBatches,
+          },
+        });
+        return cancelResp;
+      }
+
+      // Successful Complete (error === 0)
+      const seqRes = await client.query<{ next_id: number }>(
+        `SELECT nextval('public.seq_click_merchant_prepare_id')::int AS next_id`
+      );
+      const merchantConfirmId = seqRes.rows[0].next_id;
+
+      const completeResponse = {
+        click_trans_id: callback.clickTransId,
+        merchant_trans_id: callback.merchantTransId,
+        merchant_confirm_id: merchantConfirmId,
+        error: CLICK_ERROR.SUCCESS,
+        error_note: "Success",
+      };
+
+      await client.query(
+        `UPDATE public.click_payment_attempts
+         SET status = 'completed',
+             merchant_confirm_id = $2,
+             click_paydoc_id = COALESCE($3, click_paydoc_id),
+             gateway_error_code = 0,
+             completed_at = NOW(),
+             complete_response = $4::jsonb
+         WHERE id = $1`,
+        [attempt.id, merchantConfirmId, callback.clickPaydocId, JSON.stringify(completeResponse)]
+      );
+
+      await client.query(
+        `UPDATE public.payments
+         SET provider = 'click',
+             provider_tx_id = $2,
+             winning_click_attempt_id = $3,
+             webhook_verified = TRUE,
+             status = 'held',
+             gateway_completed_at = NOW(),
+             gateway_error_code = 0,
+             updated_at = NOW()
+         WHERE id = $1`,
+        [pay.id, callback.clickTransId, attempt.id]
+      );
+
+      await client.query(
+        `UPDATE public.orders
+         SET status = 'confirmed'::public.order_status,
+             escrow_state = 'held'::public.escrow_status,
+             cancel_deadline_at = NOW() + INTERVAL '3 minutes'
+         WHERE id = $1`,
+        [ord.id]
+      );
+
+      await client.query(
+        `INSERT INTO public.transactions (user_id, restaurant_id, order_id, tx_type, amount_usd, direction, note)
+         VALUES ($1, $2, $3, 'order_escrow_hold', $4, 'credit', $5)`,
+        [
+          ord.student_user_id,
+          ord.restaurant_id,
+          ord.id,
+          ord.total_paid_usd,
+          `click_confirmed:${callback.clickTransId}`,
+        ]
+      );
+
+      await insertAudit(client, {
+        actorUserId: null,
+        entityType: "payment",
+        entityId: pay.id as string,
+        action: "CLICK_PAYMENT_COMPLETED",
+        payload: {
+          orderCode: ord.order_code,
+          clickTransId: callback.clickTransId,
+          merchantPrepareId: callback.merchantPrepareId,
+          merchantConfirmId,
+          amountTiyin: callback.amountTiyin.toString(),
+        },
+      });
+
+      return completeResponse;
+    });
+  }
+
+  async expirePendingPayments(limit = 50): Promise<{ expiredCount: number; orderIds: string[] }> {
+    try {
+      return await withTransaction(async (client) => {
+        const has010 = await hasClickSettlementSchema(client);
         const safeLimit = Math.max(1, Math.min(200, Math.round(limit)));
-        const candidates = await client.query<{ id: string; order_code: string; payment_ref: string | null }>(
-          `SELECT id, order_code, payment_ref
+        // Canonical lock step 1: orders (FOR UPDATE SKIP LOCKED)
+        const candidates = await client.query<{
+          id: string;
+          order_code: string;
+          payment_method: string;
+          payment_ref: string | null;
+        }>(
+          `SELECT id, order_code, payment_method, payment_ref
            FROM public.orders
            WHERE status = 'pending_payment'
-             AND payment_method = 'card_p2p'
+             AND payment_method IN ('card_p2p', 'click')
              AND payment_deadline_at IS NOT NULL
              AND payment_deadline_at <= NOW()
              AND inventory_restored_at IS NULL
@@ -3351,6 +4011,36 @@ export class PgMarketplaceRepository {
 
         const expiredIds: string[] = [];
         for (const row of candidates.rows) {
+          // Canonical lock step 2: payments BEFORE food_batches
+          await client.query(
+            `SELECT id FROM public.payments WHERE order_id = $1 FOR UPDATE`,
+            [row.id]
+          );
+          await client.query(
+            `UPDATE public.payments
+             SET status = 'expired'
+             WHERE order_id = $1
+               AND status IN ('pending_verification', 'pending_gateway', 'prepared')`,
+            [row.id]
+          );
+
+          // Canonical lock step 3: click_payment_attempts ORDER BY id ASC BEFORE food_batches
+          if (has010 && row.payment_method === "click") {
+            await client.query(
+              `SELECT id FROM public.click_payment_attempts
+               WHERE order_id = $1
+               ORDER BY id ASC
+               FOR UPDATE`,
+              [row.id]
+            );
+            await client.query(
+              `UPDATE public.click_payment_attempts
+               SET status = 'expired', cancelled_at = NOW()
+               WHERE order_id = $1 AND status = 'prepared'`,
+              [row.id]
+            );
+          }
+
           const upd = await client.query(
             `UPDATE public.orders
              SET status = 'expired'::public.order_status,
@@ -3363,20 +4053,20 @@ export class PgMarketplaceRepository {
             [row.id]
           );
           if (upd.rowCount !== 1) continue;
+
+          // Canonical lock step 4: food_batches ORDER BY id ASC
           const restoredBatches = await this.restoreOrderBatchesLocked(client, row.id);
-          await client.query(
-            `UPDATE public.payments
-             SET status = 'expired'
-             WHERE order_id = $1 AND status = 'pending_verification'`,
-            [row.id]
-          );
           await insertAudit(client, {
             actorUserId: null,
             entityType: "order",
             entityId: row.id,
-            action: "MANUAL_PAYMENT_EXPIRED",
+            action:
+              row.payment_method === "click"
+                ? "CLICK_PAYMENT_EXPIRED"
+                : "MANUAL_PAYMENT_EXPIRED",
             payload: {
               orderCode: row.order_code,
+              paymentMethod: row.payment_method,
               paymentRefMasked: maskPaymentRef(row.payment_ref),
               restoredBatches,
             },
@@ -3388,6 +4078,10 @@ export class PgMarketplaceRepository {
     } catch (err) {
       mapPgError(err);
     }
+  }
+
+  async expirePendingManualPayments(limit = 50): Promise<{ expiredCount: number; orderIds: string[] }> {
+    return this.expirePendingPayments(limit);
   }
 
   async cancelOrder(actor: AuthActor, orderId: string) {
@@ -3431,9 +4125,52 @@ export class PgMarketplaceRepository {
 
         const wasPendingPayment = String(ord.status) === "pending_payment";
         const has009 = await hasManualPaymentSchema(client);
+        const has010 = has009 && (await hasClickSettlementSchema(client));
         let updatedRow: Record<string, unknown>;
         let restoredItemsCount = 0;
 
+        // Canonical lock step 2: lock & update payments BEFORE food_batches
+        await client.query(`SELECT id FROM public.payments WHERE order_id = $1 FOR UPDATE`, [
+          orderId,
+        ]);
+        if (wasPendingPayment) {
+          await client.query(
+            `UPDATE public.payments
+             SET status = 'cancelled'
+             WHERE order_id = $1
+               AND status IN ('pending_verification', 'pending_gateway', 'prepared')`,
+            [orderId]
+          );
+        } else {
+          await client.query(
+            `UPDATE public.payments SET status = 'refunded' WHERE order_id = $1`,
+            [orderId]
+          );
+          await client.query(
+            `INSERT INTO public.transactions (user_id, restaurant_id, order_id, tx_type, amount_usd, direction, note)
+             VALUES ($1, $2, $3, 'order_cancel_refund', $4, 'debit', 'Cancelled within allowed window')`,
+            [userId, ord.restaurant_id, orderId, Number(ord.total_paid_usd)]
+          );
+        }
+
+        // Canonical lock step 3: lock & cancel open click_payment_attempts BEFORE food_batches
+        if (has010 && String(ord.payment_method ?? "") === "click") {
+          await client.query(
+            `SELECT id FROM public.click_payment_attempts
+             WHERE order_id = $1
+             ORDER BY id ASC
+             FOR UPDATE`,
+            [orderId]
+          );
+          await client.query(
+            `UPDATE public.click_payment_attempts
+             SET status = 'cancelled', cancelled_at = NOW()
+             WHERE order_id = $1 AND status = 'prepared'`,
+            [orderId]
+          );
+        }
+
+        // Canonical lock step 4: update orders & restore food_batches ORDER BY id ASC
         if (has009) {
           const updated = await client.query(
             `UPDATE public.orders
@@ -3451,7 +4188,6 @@ export class PgMarketplaceRepository {
             restoredItemsCount = await this.restoreOrderBatchesLocked(client, orderId);
           }
         } else {
-          restoredItemsCount = await this.restoreOrderBatchesLocked(client, orderId);
           const updated = await client.query(
             `UPDATE public.orders
              SET status = 'cancelled'::public.order_status,
@@ -3462,25 +4198,7 @@ export class PgMarketplaceRepository {
             [orderId]
           );
           updatedRow = updated.rows[0];
-        }
-
-        if (wasPendingPayment) {
-          await client.query(
-            `UPDATE public.payments
-             SET status = 'cancelled'
-             WHERE order_id = $1 AND status = 'pending_verification'`,
-            [orderId]
-          );
-        } else {
-          await client.query(
-            `UPDATE public.payments SET status = 'refunded' WHERE order_id = $1`,
-            [orderId]
-          );
-          await client.query(
-            `INSERT INTO public.transactions (user_id, restaurant_id, order_id, tx_type, amount_usd, direction, note)
-             VALUES ($1, $2, $3, 'order_cancel_refund', $4, 'debit', 'Cancelled within allowed window')`,
-            [userId, ord.restaurant_id, orderId, Number(ord.total_paid_usd)]
-          );
+          restoredItemsCount = await this.restoreOrderBatchesLocked(client, orderId);
         }
         await insertAudit(client, {
           actorUserId: userId,

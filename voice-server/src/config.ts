@@ -164,6 +164,24 @@ export function getManualCardConfig() {
   };
 }
 
+export function getClickConfig() {
+  const rawIds = (process.env.CLICK_SERVICE_IDS ?? process.env.CLICK_SERVICE_ID ?? "").trim();
+  const allowedServiceIds = rawIds
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => /^\d+$/.test(s));
+  const rawMin = Number((process.env.CLICK_PAYMENT_DEADLINE_MINUTES ?? "15").trim());
+  const paymentDeadlineMinutes = Number.isFinite(rawMin)
+    ? Math.max(5, Math.min(60, Math.round(rawMin)))
+    : 15;
+  return {
+    allowedServiceIds,
+    paymentDeadlineMinutes,
+    merchantId: (process.env.CLICK_MERCHANT_ID ?? "").trim(),
+    merchantUserId: (process.env.CLICK_MERCHANT_USER_ID ?? "").trim(),
+  };
+}
+
 export function getTelegramNotificationConfig() {
   const enabled =
     (process.env.TELEGRAM_NOTIFICATIONS_ENABLED ?? "").trim().toLowerCase() === "true";
