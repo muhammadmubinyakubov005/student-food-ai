@@ -25,6 +25,7 @@ interface RestaurantPortalProps {
     minPrice: number;
     minutesLeft: number;
     storageType: StorageType;
+    dietaryTags: string[];
     allergens: string[];
   }) => void;
 }
@@ -46,6 +47,21 @@ export function RestaurantPortal({
   );
   const [minutesLeft, setMinutesLeft] = useState(75);
   const [storageType, setStorageType] = useState<StorageType>("hot");
+  const [isHalal, setIsHalal] = useState(false);
+  const [selectedAllergens, setSelectedAllergens] = useState<string[]>([]);
+
+  const allergenOptions = [
+    { key: "gluten", uz: "Glyuten", en: "Gluten" },
+    { key: "dairy", uz: "Sut mahsulotlari", en: "Dairy" },
+    { key: "nuts", uz: "Yong'oq", en: "Nuts" },
+    { key: "eggs", uz: "Tuxum", en: "Eggs" },
+  ];
+
+  const toggleAllergen = (key: string) => {
+    setSelectedAllergens((prev) =>
+      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key]
+    );
+  };
 
   useEffect(() => {
     setPriceInput(usdToDisplayInput(4.8, currency, uzsRate));
@@ -72,9 +88,12 @@ export function RestaurantPortal({
       minPrice: Number((safePrice * 0.3).toFixed(2)),
       minutesLeft: safeMins,
       storageType,
-      allergens: storageType === "bakery" ? ["halal", "gluten"] : ["halal"],
+      dietaryTags: isHalal ? ["halal"] : [],
+      allergens: selectedAllergens,
     });
     setTitle("");
+    setIsHalal(false);
+    setSelectedAllergens([]);
   };
 
   return (
@@ -144,6 +163,35 @@ export function RestaurantPortal({
             <option value="chilled">{t.storageOptions.chilled}</option>
             <option value="ambient">{t.storageOptions.ambient}</option>
           </select>
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-3 text-xs">
+          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-emerald-300">
+            <input
+              type="checkbox"
+              checked={isHalal}
+              onChange={(e) => setIsHalal(e.target.checked)}
+              className="accent-emerald-500"
+            />
+            <span>{lang === "uz" ? "Halol (parhez belgisi)" : "Halal (dietary)"}</span>
+          </label>
+          <span className="text-slate-500">|</span>
+          <span className="text-slate-400">
+            {lang === "uz" ? "Allergenlar:" : "Allergens:"}
+          </span>
+          {allergenOptions.map((opt) => (
+            <button
+              key={opt.key}
+              type="button"
+              onClick={() => toggleAllergen(opt.key)}
+              className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                selectedAllergens.includes(opt.key)
+                  ? "border border-amber-500/50 bg-amber-500/20 text-amber-200"
+                  : "border border-slate-700 bg-slate-950 text-slate-400 hover:bg-slate-800"
+              }`}
+            >
+              <span>{lang === "uz" ? opt.uz : opt.en}</span>
+            </button>
+          ))}
         </div>
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
           <div className="text-xs text-slate-400">

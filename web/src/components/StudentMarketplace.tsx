@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   Ban,
   Clock,
   CreditCard,
@@ -10,15 +11,23 @@ import {
   MapPin,
   MessageSquare,
   QrCode,
+  RefreshCw,
   Search,
   ShoppingBag,
   UtensilsCrossed,
 } from "lucide-react";
 import { CurrencyCode, formatMoney } from "@/lib/currency";
 import { I18N, Lang } from "@/lib/i18n";
+import {
+  canRevealOrderSecrets,
+  computeDeadlineRemaining,
+  maskPaymentRefUi,
+  normalizeOrderStatus,
+} from "@/lib/manualPaymentFlow";
+import { STUDENT_DELIVERY_FEE_USD } from "@/lib/pricing";
 import { CourierProfile, FoodBatch, OrderItem } from "@/lib/types";
 import { CampusLiveMap } from "./CampusLiveMap";
-import { OrderCheckoutModal } from "./OrderCheckoutModal";
+import { CheckoutSubmitPayload, OrderCheckoutModal } from "./OrderCheckoutModal";
 import { PriceDecaySparkline } from "./PriceDecaySparkline";
 
 export interface PricedFoodBatch extends FoodBatch {
@@ -47,10 +56,11 @@ interface StudentMarketplaceProps {
   onReserve: (
     batchId: string,
     mode: "self_pickup" | "student_delivery",
-    payment?: { paymentMethod: "card_p2p"; paymentRef?: string }
-  ) => void;
+    payment: CheckoutSubmitPayload
+  ) => Promise<{ ok: boolean; error?: string }>;
   onCancelOrder: (orderId: string) => void;
   onSendOrderPinSms: (order: OrderItem) => void;
+  onRefreshState?: () => void;
 }
 
 export function StudentMarketplace({
@@ -68,6 +78,7 @@ export function StudentMarketplace({
   onReserve,
   onCancelOrder,
   onSendOrderPinSms,
+  onRefreshState,
 }: StudentMarketplaceProps) {
   const t = I18N[lang];
   const [view, setView] = useState<StudentView>("meals");
@@ -80,6 +91,7 @@ export function StudentMarketplace({
   } | null>(null);
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const expiredRefreshedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (view !== "orders") return;
@@ -87,6 +99,23 @@ export function StudentMarketplace({
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
   }, [view]);
+
+  // Automatically re-check backend status once when a pending_payment deadline expires
+  useEffect(() => {
+    if (!onRefreshState) return;
+    let shouldRefresh = false;
+    for (const ord of orders) {
+      if (ord.status !== "pending_payment" || !ord.paymentDeadlineAt) continue;
+      const dl = computeDeadlineRemaining(ord.paymentDeadlineAt, nowMs);
+      if (dl.hasDeadline && dl.expired && !expiredRefreshedRef.current.has(ord.id)) {
+        expiredRefreshedRef.current.add(ord.id);
+        shouldRefresh = true;
+      }
+    }
+    if (shouldRefresh) {
+      onRefreshState();
+    }
+  }, [orders, nowMs, onRefreshState]);
 
   const onlineCouriersCount = couriers.filter((c) => c.isOnline).length;
 
@@ -100,7 +129,9 @@ export function StudentMarketplace({
         }
         if (activeFilter === "hot") return b.storageType === "hot";
         if (activeFilter === "bakery") return b.storageType === "bakery";
-        if (activeFilter === "halal") return b.allergens.some((a) => a.toLowerCase() === "halal");
+        if (activeFilter === "halal") {
+          return (b.dietaryTags ?? []).some((d) => d.toLowerCase() === "halal");
+        }
         if (activeFilter === "under2") return b.currentPrice <= 2;
         return true;
       })
@@ -124,12 +155,15 @@ export function StudentMarketplace({
         currency={currency}
         uzsRate={uzsRate}
         onClose={() => setCheckoutTarget(null)}
-        onConfirm={(payment) => {
-          if (!checkoutTarget) return;
+        onConfirm={async (payment) => {
+          if (!checkoutTarget) return { ok: false, error: "No batch selected" };
           const { batch, mode } = checkoutTarget;
-          setCheckoutTarget(null);
-          onReserve(batch.id, mode, payment);
-          setView("orders");
+          const res = await onReserve(batch.id, mode, payment);
+          if (res.ok) {
+            setCheckoutTarget(null);
+            setView("orders");
+          }
+          return res;
         }}
       />
 
@@ -298,9 +332,21 @@ export function StudentMarketplace({
                         <span className="rounded-lg bg-slate-800 px-2 py-1 capitalize text-slate-300">
                           {t.storageLabel}: {batch.storageType}
                         </span>
-                        <span className="rounded-lg bg-slate-800 px-2 py-1 text-sky-300">
-                          {batch.allergens.join(", ")}
-                        </span>
+                        {(batch.dietaryTags ?? []).length > 0 && (
+                          <span className="rounded-lg bg-emerald-500/15 px-2 py-1 text-emerald-300">
+                            {(batch.dietaryTags ?? []).join(", ")}
+                          </span>
+                        )}
+                        {batch.allergens.filter((a) => a.toLowerCase() !== "halal").length > 0 && (
+                          <span className="rounded-lg bg-amber-500/15 px-2 py-1 text-amber-200">
+                            <span>{lang === "uz" ? "Allergen: " : "Allergens: "}</span>
+                            <span>
+                              {batch.allergens
+                                .filter((a) => a.toLowerCase() !== "halal")
+                                .join(", ")}
+                            </span>
+                          </span>
+                        )}
                       </div>
                       <PriceDecaySparkline
                         originalPrice={batch.originalPrice}
@@ -338,7 +384,7 @@ export function StudentMarketplace({
                         onClick={() => setCheckoutTarget({ batch, mode: "student_delivery" })}
                         className="rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 disabled:opacity-40"
                       >
-                        {t.studentDelivery} (+{formatMoney(0.45, currency, uzsRate)})
+                        {t.studentDelivery} (+{formatMoney(STUDENT_DELIVERY_FEE_USD, currency, uzsRate)})
                       </button>
                     </div>
                   </div>
@@ -361,17 +407,30 @@ export function StudentMarketplace({
           ) : (
             <div className="grid gap-3 md:grid-cols-2">
               {orders.map((order) => {
-                const isCancelled = order.status === "cancelled";
+                const safeStatus = normalizeOrderStatus(order.status);
+                const isPendingPayment = safeStatus === "pending_payment";
+                const isCancelled = safeStatus === "cancelled";
+                const isExpired = safeStatus === "expired";
+                const isRefunded = safeStatus === "refunded";
+                const isTerminalClosed = isCancelled || isExpired || isRefunded || safeStatus === "unknown";
+                const showSecrets = canRevealOrderSecrets(order);
+                const payDeadline = computeDeadlineRemaining(order.paymentDeadlineAt, nowMs);
+
                 const deadlineMs = order.cancelDeadlineAt
                   ? new Date(order.cancelDeadlineAt).getTime()
                   : 0;
                 const secondsLeft =
                   deadlineMs > 0 ? Math.max(0, Math.ceil((deadlineMs - nowMs) / 1000)) : 0;
                 const statusAllowsCancel =
-                  order.status === "reserved" ||
-                  order.status === "batched_for_courier" ||
-                  order.status === "courier_assigned";
-                const canCancel = statusAllowsCancel && secondsLeft > 0;
+                  safeStatus === "pending_payment" ||
+                  safeStatus === "confirmed" ||
+                  safeStatus === "reserved" ||
+                  safeStatus === "batched_for_courier" ||
+                  safeStatus === "courier_assigned";
+                const canCancel =
+                  safeStatus === "pending_payment"
+                    ? true
+                    : statusAllowsCancel && secondsLeft > 0;
                 const mm = String(Math.floor(secondsLeft / 60)).padStart(2, "0");
                 const ss = String(secondsLeft % 60).padStart(2, "0");
                 const lockReason = !statusAllowsCancel
@@ -393,26 +452,52 @@ export function StudentMarketplace({
                     : lang === "uz"
                     ? "Onlayn to'lov"
                     : "Online";
+                const statusBadgeLabel = isPendingPayment
+                  ? lang === "uz"
+                    ? "TO'LOV TEKSHIRUVDA"
+                    : "PENDING VERIFICATION"
+                  : isCancelled
+                  ? lang === "uz"
+                    ? "BEKOR QILINGAN"
+                    : "CANCELLED"
+                  : isExpired
+                  ? lang === "uz"
+                    ? "MUDDATI TUGAGAN"
+                    : "EXPIRED"
+                  : isRefunded
+                  ? lang === "uz"
+                    ? "QAYTARILGAN"
+                    : "REFUNDED"
+                  : safeStatus === "unknown"
+                  ? lang === "uz"
+                    ? "HOLAT TEKSHIRILMOQDA"
+                    : "CHECKING STATUS"
+                  : safeStatus.toUpperCase();
 
                 return (
                   <div
                     key={order.id}
                     className={`flex flex-col justify-between gap-3 rounded-xl border p-4 text-xs ${
-                      isCancelled
-                        ? "border-rose-500/30 bg-rose-950/15 opacity-80"
+                      isTerminalClosed
+                        ? "border-rose-500/30 bg-rose-950/15 opacity-85"
+                        : isPendingPayment
+                        ? "border-amber-500/40 bg-amber-950/15"
                         : "border-slate-800 bg-slate-950/70"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <div className="flex flex-wrap items-center gap-1.5 font-semibold">
-                          <span className={isCancelled ? "text-rose-400" : "text-sky-400"}>
-                            {order.orderCode} ·{" "}
-                            {isCancelled
-                              ? lang === "uz"
-                                ? "BEKOR QILINGAN"
-                                : "CANCELLED"
-                              : order.status.toUpperCase()}
+                          <span
+                            className={
+                              isTerminalClosed
+                                ? "text-rose-400"
+                                : isPendingPayment
+                                ? "text-amber-300"
+                                : "text-sky-400"
+                            }
+                          >
+                            {order.orderCode} · {statusBadgeLabel}
                           </span>
                         </div>
                         <div className="mt-0.5 text-sm font-semibold text-white">
@@ -428,7 +513,9 @@ export function StudentMarketplace({
                           <CreditCard className="h-3 w-3 text-emerald-400" />
                           <span>{payLabel}</span>
                           {order.paymentRef && (
-                            <span className="font-mono text-slate-400">· {order.paymentRef}</span>
+                            <span className="font-mono text-slate-400">
+                              · {maskPaymentRefUi(order.paymentRef)}
+                            </span>
                           )}
                         </div>
                       </div>
@@ -438,39 +525,123 @@ export function StudentMarketplace({
                         </div>
                         <div
                           className={`text-[11px] ${
-                            isCancelled ? "text-rose-300" : "text-amber-300"
+                            isTerminalClosed
+                              ? "text-rose-300"
+                              : isPendingPayment
+                              ? "text-amber-300"
+                              : "text-emerald-300"
                           }`}
                         >
-                          {t.escrowLabel}: {order.escrowStatus}
+                          {isPendingPayment
+                            ? lang === "uz"
+                              ? "To'lov: kutilmoqda"
+                              : "Payment: pending"
+                            : `${t.escrowLabel}: ${order.escrowStatus}`}
                         </div>
                       </div>
                     </div>
 
-                    {isCancelled ? (
+                    {isPendingPayment ? (
+                      <div className="space-y-2.5 border-t border-amber-500/25 pt-2.5">
+                        <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 text-[11px] text-amber-100">
+                          <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-amber-300">
+                            <span className="inline-flex items-center gap-1.5">
+                              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                              {lang === "uz"
+                                ? "To'lov admin tekshiruvini kutmoqda"
+                                : "Awaiting admin payment verification"}
+                            </span>
+                            {payDeadline.hasDeadline && (
+                              <span className="inline-flex items-center gap-1 rounded bg-amber-500/20 px-2 py-0.5 font-mono text-amber-200">
+                                <Clock className="h-3 w-3" />
+                                {payDeadline.expired
+                                  ? lang === "uz"
+                                    ? "Muddat tugadi"
+                                    : "Expired"
+                                  : payDeadline.formatted}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1.5 leading-relaxed text-amber-100/90">
+                            {lang === "uz"
+                              ? "Admin mablag' tushganini bank ilovasida tasdiqlamaguncha QR kod va Delivery PIN yashirin qoladi. Telegram xabari to'lov tasdig'i emas."
+                              : "QR code and Delivery PIN stay hidden until admin confirms payment in the bank app."}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          {onRefreshState && (
+                            <button
+                              type="button"
+                              onClick={onRefreshState}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-700"
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                              <span>{lang === "uz" ? "Holatni yangilash" : "Refresh status"}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={cancelBusyOrderId === order.id}
+                            onClick={() => onCancelOrder(order.id)}
+                            className="rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-rose-300 hover:bg-rose-500/25 disabled:opacity-50"
+                          >
+                            {cancelBusyOrderId === order.id
+                              ? lang === "uz"
+                                ? "Bekor qilinmoqda..."
+                                : "Cancelling..."
+                              : lang === "uz"
+                              ? "Buyurtmani bekor qilish"
+                              : "Cancel order"}
+                          </button>
+                        </div>
+                      </div>
+                    ) : isTerminalClosed ? (
                       <div className="flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] font-semibold text-rose-300">
                         <Ban className="h-3.5 w-3.5 shrink-0" />
                         <span>
-                          {lang === "uz"
-                            ? "Buyurtma 3 daqiqa ichida bekor qilindi va porsiya qaytarildi."
-                            : "Cancelled within the 3-minute window; portion restored."}
+                          {isExpired
+                            ? lang === "uz"
+                              ? "To'lov muddati (15 daqiqa) tugadi — buyurtma yopildi va porsiya qaytarildi."
+                              : "Payment deadline expired — order closed and stock restored."
+                            : isRefunded
+                            ? lang === "uz"
+                              ? "To'lov qaytarilgan (refunded)."
+                              : "Order refunded."
+                            : lang === "uz"
+                            ? "Buyurtma bekor qilindi va porsiya qaytarildi."
+                            : "Order cancelled and portion restored."}
                         </span>
                       </div>
                     ) : (
                       <div className="space-y-2.5 border-t border-slate-800 pt-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-3">
-                            <span className="inline-flex items-center gap-1 text-slate-300">
-                              <QrCode className="h-3.5 w-3.5 text-emerald-400" />
-                              <span>{t.pickupQrLabel}:</span>
-                              <strong className="font-mono">{order.pickupQrCode}</strong>
-                            </span>
-                            <span className="inline-flex items-center gap-1 text-slate-300">
-                              <Lock className="h-3.5 w-3.5 text-sky-400" />
-                              <span>{t.secretPinLabel}:</span>
-                              <strong className="font-mono text-emerald-400">
-                                {order.deliveryPin}
-                              </strong>
-                            </span>
+                            {showSecrets ? (
+                              <>
+                                <span className="inline-flex items-center gap-1 text-slate-300">
+                                  <QrCode className="h-3.5 w-3.5 text-emerald-400" />
+                                  <span>{t.pickupQrLabel}:</span>
+                                  <strong className="font-mono">{order.pickupQrCode}</strong>
+                                </span>
+                                <span className="inline-flex items-center gap-1 text-slate-300">
+                                  <Lock className="h-3.5 w-3.5 text-sky-400" />
+                                  <span>{t.secretPinLabel}:</span>
+                                  <strong className="font-mono text-emerald-400">
+                                    {order.deliveryPin}
+                                  </strong>
+                                </span>
+                              </>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-slate-400">
+                                <Lock className="h-3.5 w-3.5 text-slate-500" />
+                                <span>
+                                  {lang === "uz"
+                                    ? "QR va PIN tasdiqlangach ko'rsatiladi"
+                                    : "QR & PIN hidden until verified"}
+                                </span>
+                              </span>
+                            )}
                           </div>
                           <div className="flex gap-1.5">
                             <button
@@ -481,17 +652,19 @@ export function StudentMarketplace({
                               <MapPin className="h-3 w-3" />
                               <span>{t.studentTabs.trackOnMap}</span>
                             </button>
-                            <button
-                              type="button"
-                              disabled={smsBusyOrderId === order.id}
-                              onClick={() => onSendOrderPinSms(order)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50"
-                            >
-                              <MessageSquare className="h-3 w-3" />
-                              <span>
-                                {smsBusyOrderId === order.id ? t.sendingSms : t.sendPinSms}
-                              </span>
-                            </button>
+                            {showSecrets && (
+                              <button
+                                type="button"
+                                disabled={smsBusyOrderId === order.id}
+                                onClick={() => onSendOrderPinSms(order)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50"
+                              >
+                                <MessageSquare className="h-3 w-3" />
+                                <span>
+                                  {smsBusyOrderId === order.id ? t.sendingSms : t.sendPinSms}
+                                </span>
+                              </button>
+                            )}
                           </div>
                         </div>
 

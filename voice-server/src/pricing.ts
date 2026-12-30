@@ -79,6 +79,8 @@ export interface BatchEconomics {
   commissionFromRestaurant: number;
 }
 
+export const STUDENT_DELIVERY_FEE_USD = 0.45;
+
 /**
  * Dorm Batching Economics: 1 student runner delivers 2-4 orders to the same dorm
  * on foot/bike after evening lectures (zero fuel cost).
@@ -89,7 +91,7 @@ export function calculateBatchCourierEconomics(
   restaurantCommissionRate = 0.12
 ): BatchEconomics {
   const safeCount = Math.max(1, orderCount);
-  const buyerDeliveryFeePerOrder = safeCount >= 3 ? 0.45 : safeCount === 2 ? 0.55 : 0.70;
+  const buyerDeliveryFeePerOrder = STUDENT_DELIVERY_FEE_USD;
   const totalDeliveryPool = Math.round(buyerDeliveryFeePerOrder * safeCount * 100) / 100;
   const courierBonus = safeCount >= 3 ? 0.75 : safeCount === 2 ? 0.4 : 0.15;
   const courierPayout = Math.round((totalDeliveryPool + courierBonus) * 100) / 100;

@@ -1,3 +1,5 @@
+export const STUDENT_DELIVERY_FEE_USD = 0.45;
+
 export interface DynamicPriceResult {
   currentPrice: number;
   discountPercent: number;
@@ -35,6 +37,20 @@ export function calculateDynamicPrice(
   else if (discountPercent >= 45 || minutesLeft <= 65) tierLabel = "Evening Drop";
 
   return { currentPrice, discountPercent, tierLabel };
+}
+
+export function calculateOrderTotals(
+  unitPriceUsd: number,
+  quantity: number,
+  mode: "self_pickup" | "student_delivery",
+  bringOwnContainer: boolean
+) {
+  const ecoBonus = mode === "self_pickup" && bringOwnContainer;
+  const subtotalUsd = Math.round(unitPriceUsd * quantity * 100) / 100;
+  const ecoDiscountUsd = ecoBonus ? Math.round(subtotalUsd * 0.05 * 100) / 100 : 0;
+  const deliveryFeeUsd = mode === "student_delivery" ? STUDENT_DELIVERY_FEE_USD : 0;
+  const totalUsd = Math.round((subtotalUsd - ecoDiscountUsd + deliveryFeeUsd) * 100) / 100;
+  return { ecoBonus, subtotalUsd, ecoDiscountUsd, deliveryFeeUsd, totalUsd };
 }
 
 export function isAccountUnlocked(suspendedUntil: string | null, unpaidDebtUsd: number): boolean {

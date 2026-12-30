@@ -20,7 +20,7 @@ interface CourierPortalProps {
   onSimulateBreach?: () => void;
   onPayDebt?: () => void;
   onResetLock?: () => void;
-  onPickupQr: (orderId: string) => void;
+  onPickupQr: (orderId: string, qrCode: string) => void;
   onVerifyPin: (order: OrderItem, pin: string) => void;
   onFlagPinIssue: (order: OrderItem) => void;
 }
@@ -42,8 +42,15 @@ export function CourierPortal({
 }: CourierPortalProps) {
   const t = I18N[lang];
   const [view, setView] = useState<CourierView>("deliveries");
+  const [qrInputs, setQrInputs] = useState<Record<string, string>>({});
   const [pinInputs, setPinInputs] = useState<Record<string, string>>({});
   const unlocked = isAccountUnlocked(courier.suspendedUntil, courier.unpaidDebtUsd);
+
+  const submitQr = (order: OrderItem) => {
+    const val = (qrInputs[order.id] ?? "").trim();
+    onPickupQr(order.id, val);
+    setQrInputs((p) => ({ ...p, [order.id]: "" }));
+  };
 
   const submitPin = (order: OrderItem) => {
     const val = (pinInputs[order.id] ?? "").trim();
@@ -168,7 +175,8 @@ export function CourierPortal({
             const finished =
               order.status === "delivered" ||
               order.status === "disputed" ||
-              order.status === "refunded";
+              order.status === "refunded" ||
+              order.status === "cancelled";
             return (
               <div
                 key={order.id}
@@ -204,62 +212,82 @@ export function CourierPortal({
                 </div>
 
                 <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs text-slate-300">
-                  <div>
-                    <QrCode className="mr-1 inline h-3.5 w-3.5 text-emerald-400" />{" "}
-                    {t.pickupQrLabel}: <strong className="font-mono">{order.pickupQrCode}</strong>
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <QrCode className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                     <span>
-                      <Lock className="mr-1 inline h-3.5 w-3.5 text-sky-400" /> {t.demoPinView}{" "}
-                      <strong className="font-mono text-emerald-400">{order.deliveryPin}</strong>
+                      {lang === "uz"
+                        ? "1-qadam: Restoranda Pickup QR kodni so'rab kiriting."
+                        : "Step 1: Enter the Pickup QR code provided by the restaurant."}
                     </span>
-                    {!finished && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setPinInputs((p) => ({ ...p, [order.id]: order.deliveryPin }))
-                        }
-                        className="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-sky-300 hover:bg-slate-700"
-                      >
-                        {t.fillDemoPin}
-                      </button>
-                    )}
+                  </div>
+                  <div className="mt-1.5 flex items-center gap-1.5 text-slate-400">
+                    <Lock className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                    <span>
+                      {lang === "uz"
+                        ? "2-qadam: Xaridorning maxfiy 4 xonali PIN kodini faqat topshirishda so'rang."
+                        : "Step 2: Request the buyer's secret 4-digit PIN only at handoff."}
+                    </span>
                   </div>
                 </div>
 
                 {!finished && (
                   <div className="mt-4 space-y-2">
-                    <button
-                      type="button"
-                      disabled={pickedUp}
-                      onClick={() => onPickupQr(order.id)}
-                      className={`w-full rounded-xl border py-2 text-xs font-semibold ${
-                        pickedUp
-                          ? "border-emerald-500/50 bg-emerald-500/20 text-emerald-300"
-                          : "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
-                      }`}
-                    >
-                      {pickedUp ? `✓ ${t.handshake1Done}` : t.handshake1Btn}
-                    </button>
+                    {pickedUp ? (
+                      <div className="w-full rounded-xl border border-emerald-500/50 bg-emerald-500/20 py-2 text-center text-xs font-semibold text-emerald-300">
+                        <span>{`✓ ${t.handshake1Done}`}</span>
+                      </div>
+                    ) : (
+                      <div className="flex gap-2">
+                        <input
+                          placeholder={lang === "uz" ? "Pickup QR kodni kiriting..." : "Enter Pickup QR code..."}
+                          value={qrInputs[order.id] ?? ""}
+                          onChange={(e) =>
+                            setQrInputs((p) => ({ ...p, [order.id]: e.target.value }))
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              submitQr(order);
+                            }
+                          }}
+                          className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => submitQr(order)}
+                          className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25"
+                        >
+                          <span>{lang === "uz" ? "QR tasdiqlash" : "Verify QR"}</span>
+                        </button>
+                      </div>
+                    )}
                     <div className="flex gap-2">
                       <input
-                        placeholder={t.pinPlaceholder}
+                        disabled={!pickedUp}
+                        placeholder={
+                          pickedUp
+                            ? t.pinPlaceholder
+                            : lang === "uz"
+                            ? "Avval Pickup QR ni tasdiqlang"
+                            : "Verify Pickup QR first"
+                        }
                         value={pinInputs[order.id] ?? ""}
                         onChange={(e) =>
                           setPinInputs((p) => ({ ...p, [order.id]: e.target.value }))
                         }
                         onKeyDown={(e) => {
-                          if (e.key === "Enter") {
+                          if (e.key === "Enter" && pickedUp) {
                             e.preventDefault();
                             submitPin(order);
                           }
                         }}
-                        className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                        className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white disabled:opacity-40"
                       />
                       <button
                         type="button"
+                        disabled={!pickedUp}
                         onClick={() => submitPin(order)}
-                        className="rounded-xl bg-emerald-500 px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+                        className="rounded-xl bg-emerald-500 px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-40"
                       >
                         {t.handshake2Btn}
                       </button>

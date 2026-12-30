@@ -131,14 +131,7 @@ export default function StudentFoodAIApp() {
         open={s.verifyOpen}
         current={s.verifiedStudent}
         onClose={() => s.setVerifyOpen(false)}
-        onVerify={(info) => {
-          s.setVerifiedStudent(info);
-          s.showToast(
-            s.lang === "uz"
-              ? `Talaba tasdiqlandi: ${info.fullName}`
-              : `Verified student: ${info.fullName}`
-          );
-        }}
+        onVerify={(info) => void s.handleSubmitStudentVerification(info)}
       />
 
       <CourierPledgeModal
@@ -231,9 +224,10 @@ export default function StudentFoodAIApp() {
           smsBusyOrderId={s.smsBusyOrderId}
           cancelBusyOrderId={s.cancelBusyOrderId}
           onToggleContainer={s.setOwnContainer}
-          onReserve={(id, mode, payment) => void s.handleReserve(id, mode, payment)}
+          onReserve={(id, mode, payment) => s.handleReserve(id, mode, payment)}
           onCancelOrder={(id) => void s.handleCancelOrder(id)}
           onSendOrderPinSms={(order) => void s.handleSendOrderPinSms(order)}
+          onRefreshState={() => void s.refreshRemoteState()}
         />
       ) : (
         <CourierPortal
@@ -245,7 +239,7 @@ export default function StudentFoodAIApp() {
           orders={s.orders}
           onOpenPledge={() => s.setPledgeOpen(true)}
           onToggleOnline={() => void s.handleToggleOnline()}
-          onPickupQr={(orderId) => void s.handlePickupQr(orderId)}
+          onPickupQr={(orderId, qrCode) => void s.handlePickupQr(orderId, qrCode)}
           onVerifyPin={(order, pin) => void s.handleVerifyPin(order, pin)}
           onFlagPinIssue={(order) => void s.handleFlagPinIssue(order)}
         />

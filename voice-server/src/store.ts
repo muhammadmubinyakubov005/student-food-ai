@@ -1,4 +1,11 @@
-import { calculateDynamicPrice, calculateBatchCourierEconomics, isAccountUnlocked } from "./pricing.js";
+import crypto from "node:crypto";
+import {
+  calculateDynamicPrice,
+  calculateBatchCourierEconomics,
+  isAccountUnlocked,
+  STUDENT_DELIVERY_FEE_USD,
+} from "./pricing.js";
+import type { AuthActor } from "./middleware/security.js";
 import {
   syncAuditToSupabase,
   syncBatchToSupabase,
@@ -90,6 +97,7 @@ export interface FoodBatchRecord {
   restaurantId: string;
   title: string;
   storageType: StorageType;
+  dietaryTags: string[];
   allergens: string[];
   cookedAt: string;
   expiresAt: string;
@@ -135,6 +143,7 @@ export interface OrderRecord {
   restaurantName: string;
   studentName: string;
   studentDorm: string;
+  studentAuthUserId: string | null;
   quantity: number;
   fulfillmentMode: FulfillmentMode;
   bringOwnContainer: boolean;
@@ -149,6 +158,8 @@ export interface OrderRecord {
   status: OrderStatus;
   escrowStatus: "held" | "released" | "refunded" | "disputed_hold";
   pinIssueFlagged: boolean;
+  pinAttempts: number;
+  pinLockedUntil: string | null;
   sourceChannel: "web" | "voice_ai";
   paymentMethod: PaymentMethod;
   paymentRef: string | null;
@@ -349,7 +360,8 @@ function buildSeedState() {
       restaurantId: "rest-1",
       title: "Evening Samarkand Plov + Achichuk",
       storageType: "hot",
-      allergens: ["halal"],
+      dietaryTags: ["halal"],
+      allergens: [],
       cookedAt: mins(-85),
       expiresAt: mins(120),
       pickupWindowEnd: mins(95),
@@ -369,7 +381,8 @@ function buildSeedState() {
       restaurantId: "rest-1",
       title: "Tandoor Beef Samsa (Pair)",
       storageType: "bakery",
-      allergens: ["halal", "gluten"],
+      dietaryTags: ["halal"],
+      allergens: ["gluten"],
       cookedAt: mins(-60),
       expiresAt: mins(180),
       pickupWindowEnd: mins(110),
@@ -389,6 +402,7 @@ function buildSeedState() {
       restaurantId: "rest-2",
       title: "Student Mystery Bakery Box",
       storageType: "bakery",
+      dietaryTags: [],
       allergens: ["gluten", "dairy"],
       cookedAt: mins(-110),
       expiresAt: mins(240),
@@ -409,7 +423,8 @@ function buildSeedState() {
       restaurantId: "rest-3",
       title: "Hot Hand-Pulled Lagman Bowl",
       storageType: "hot",
-      allergens: ["halal", "gluten"],
+      dietaryTags: ["halal"],
+      allergens: ["gluten"],
       cookedAt: mins(-45),
       expiresAt: mins(110),
       pickupWindowEnd: mins(28),
@@ -477,6 +492,7 @@ function buildSeedState() {
       restaurantName: "Central Choyxona",
       studentName: "Azizbek Tursunov",
       studentDorm: "Dorm #3, Room 308",
+      studentAuthUserId: null,
       quantity: 1,
       fulfillmentMode: "student_delivery",
       bringOwnContainer: false,
@@ -491,6 +507,8 @@ function buildSeedState() {
       status: "courier_assigned",
       escrowStatus: "held",
       pinIssueFlagged: false,
+      pinAttempts: 0,
+      pinLockedUntil: null,
       sourceChannel: "voice_ai",
       paymentMethod: "card_p2p",
       paymentRef: "PILOT-101",
@@ -749,6 +767,124 @@ class LiveCampusStore {
     };
   }
 
+  getSnapshotForActor(actor: AuthActor) {
+    const isAdmin = actor.authenticated && actor.isActive && actor.role === "admin";
+    const isRestaurant = actor.authenticated && actor.isActive && actor.role === "restaurant";
+    const isStudentOrCourier =
+      actor.authenticated &&
+      actor.isActive &&
+      (actor.role === "student" || actor.role === "courier");
+
+    const safeRestaurants = this.restaurants.map((r) =>
+      isAdmin ? r : { ...r, phone: "" }
+    );
+
+    const safeCouriers = this.couriers.map((c) => {
+      const access = isAccountUnlocked(c.suspendedUntil, c.unpaidDebtUsd);
+      if (isAdmin) {
+        return { ...c, access };
+      }
+      if (!actor.authenticated) {
+        return {
+          id: c.id,
+          name: c.name,
+          university: c.university,
+          studentIdCode: "",
+          dormName: c.dormName,
+          phone: "",
+          isOnline: c.isOnline,
+          transportMode: c.transportMode,
+          trustTier: c.trustTier,
+          maxBatchSize: c.maxBatchSize,
+          completedDeliveries: c.completedDeliveries,
+          ratingAvg: c.ratingAvg,
+          agreementAcceptedAt: null,
+          rollingReserveUsd: 0,
+          totalEarningsUsd: 0,
+          suspendedUntil: null,
+          unpaidDebtUsd: 0,
+          access,
+        };
+      }
+      return {
+        ...c,
+        phone: "",
+        studentIdCode: "",
+        rollingReserveUsd: 0,
+        totalEarningsUsd: 0,
+        unpaidDebtUsd: 0,
+        access,
+      };
+    });
+
+    let safeOrders: OrderRecord[] = [];
+    if (isAdmin) {
+      safeOrders = this.orders.map((o) => ({
+        ...o,
+        deliveryPin: "****",
+      }));
+    } else if (isRestaurant) {
+      // Restaurants verify Pickup QR only; NEVER receive buyer's secret delivery PIN
+      safeOrders = this.orders.map((o) => ({
+        ...o,
+        deliveryPin: "",
+      }));
+    } else if (isStudentOrCourier) {
+      const activeDeliveryStatuses = new Set<OrderStatus>([
+        "batched_for_courier",
+        "courier_assigned",
+        "picked_up",
+      ]);
+      safeOrders = this.orders
+        .filter((o) => {
+          const isOwner = Boolean(actor.authUserId && o.studentAuthUserId === actor.authUserId);
+          const isDeliveryQueue =
+            o.fulfillmentMode === "student_delivery" && activeDeliveryStatuses.has(o.status);
+          return isOwner || isDeliveryQueue;
+        })
+        .map((o) => {
+          const isOwner = Boolean(actor.authUserId && o.studentAuthUserId === actor.authUserId);
+          if (isOwner) {
+            const canShowPin =
+              o.status === "reserved" ||
+              o.status === "batched_for_courier" ||
+              o.status === "courier_assigned" ||
+              o.status === "picked_up";
+            const pinLocked = Boolean(
+              o.pinLockedUntil && Date.now() < new Date(o.pinLockedUntil).getTime()
+            );
+            return {
+              ...o,
+              deliveryPin: canShowPin && !pinLocked ? o.deliveryPin : "",
+            };
+          }
+          // Non-owner courier sees delivery task ONLY — NEVER buyer's PIN or QR!
+          return {
+            ...o,
+            deliveryPin: "",
+            pickupQrCode: "",
+          };
+        });
+    }
+
+    return {
+      restaurants: safeRestaurants,
+      studentApplications: isAdmin ? this.studentApplications : [],
+      batches: this.getEnrichedBatches(),
+      couriers: safeCouriers,
+      orders: safeOrders,
+      payments: isAdmin ? this.payments : [],
+      weeklyPayouts: isAdmin ? this.getWeeklyPayouts() : null,
+      disputes: isAdmin ? this.disputes : [],
+      voiceLogs: isAdmin ? this.voiceLogs.slice(0, 30) : [],
+      auditLogs: isAdmin ? this.auditLogs.slice(0, 40) : [],
+      impact: this.impact,
+      onlineCourierCount: this.couriers.filter(
+        (c) => c.isOnline && isAccountUnlocked(c.suspendedUntil, c.unpaidDebtUsd).unlocked
+      ).length,
+    };
+  }
+
   publishBatch(params: {
     restaurantId?: string;
     title: string;
@@ -757,6 +893,7 @@ class LiveCampusStore {
     minPrice?: number;
     minutesUntilClose?: number;
     storageType?: StorageType;
+    dietaryTags?: string[];
     allergens?: string[];
     sourceChannel?: "voice_ai" | "merchant_web";
   }) {
@@ -764,12 +901,25 @@ class LiveCampusStore {
     const orig = Math.max(1.5, params.originalPrice ?? 4.0);
     const min = Math.min(orig * 0.65, Math.max(0.8, params.minPrice ?? Number((orig * 0.3).toFixed(2))));
     const windowMin = Math.max(20, Math.min(240, params.minutesUntilClose ?? 90));
+    const rawAllergens = Array.isArray(params.allergens)
+      ? params.allergens.map((a) => String(a).trim().toLowerCase()).filter(Boolean)
+      : [];
+    const rawDietary = Array.isArray(params.dietaryTags)
+      ? params.dietaryTags.map((d) => String(d).trim().toLowerCase()).filter(Boolean)
+      : [];
+    // Never classify 'halal' as an allergen
+    const cleanedAllergens = rawAllergens.filter((a) => a !== "halal");
+    const migratedDietary = Array.from(
+      new Set([...rawDietary, ...(rawAllergens.includes("halal") ? ["halal"] : [])])
+    );
+
     const batch: FoodBatchRecord = {
       id: `batch-${Date.now()}`,
       restaurantId: rest.id,
       title: params.title,
       storageType: params.storageType ?? "hot",
-      allergens: params.allergens?.length ? params.allergens : ["halal"],
+      dietaryTags: migratedDietary,
+      allergens: cleanedAllergens,
       cookedAt: new Date(Date.now() - 45 * 60_000).toISOString(),
       expiresAt: new Date(Date.now() + (windowMin + 45) * 60_000).toISOString(),
       pickupWindowEnd: new Date(Date.now() + windowMin * 60_000).toISOString(),
@@ -828,7 +978,7 @@ class LiveCampusStore {
     }
 
     const haystack = (b: (typeof candidates)[number]) =>
-      `${b.title} ${b.restaurantName} ${b.storageType} ${b.allergens.join(" ")} ${b.category} ${b.campusZone}`.toLowerCase();
+      `${b.title} ${b.restaurantName} ${b.storageType} ${b.dietaryTags.join(" ")} ${b.allergens.join(" ")} ${b.category} ${b.campusZone}`.toLowerCase();
 
     const allMatch = candidates.filter((b) => {
       const text = haystack(b);
@@ -848,19 +998,56 @@ class LiveCampusStore {
     quantity?: number;
     studentName?: string;
     studentDorm?: string;
+    studentAuthUserId?: string | null;
     fulfillmentMode?: FulfillmentMode;
     bringOwnContainer?: boolean;
     sourceChannel?: "web" | "voice_ai";
     paymentMethod?: PaymentMethod;
     paymentRef?: string;
   }) {
-    const enriched = this.getEnrichedBatches().find((b) => b.id === params.batchId && b.remainingQty > 0);
-    if (!enriched) throw new Error("Batch not found or sold out");
+    const raw = this.batches.find((b) => b.id === params.batchId);
+    if (!raw) {
+      throw new HttpError(404, "BATCH_NOT_FOUND", "Taom topilmadi.");
+    }
+    if (raw.status !== "active") {
+      throw new HttpError(
+        409,
+        "BATCH_INACTIVE",
+        `Bu taom hozir buyurtma uchun faol emas (${raw.status}).`
+      );
+    }
+    const nowMs = Date.now();
+    const pickupEndMs = new Date(raw.pickupWindowEnd).getTime();
+    const expiresMs = new Date(raw.expiresAt).getTime();
+    if (
+      !Number.isFinite(pickupEndMs) ||
+      !Number.isFinite(expiresMs) ||
+      nowMs >= pickupEndMs ||
+      nowMs >= expiresMs
+    ) {
+      raw.status = "expired";
+      throw new HttpError(
+        409,
+        "BATCH_EXPIRED",
+        "Ushbu taomning olish yoki yaroqlilik muddati tugagan."
+      );
+    }
 
-    const qty = Math.min(2, Math.max(1, params.quantity ?? 1));
-    if (enriched.remainingQty < qty) throw new Error(`Only ${enriched.remainingQty} left in this batch`);
+    const reqQty = Number(params.quantity ?? 1);
+    if (!Number.isInteger(reqQty) || reqQty < 1 || reqQty > 2) {
+      throw new HttpError(400, "INVALID_QUANTITY", "Miqdor 1 yoki 2 ta bo'lishi kerak.");
+    }
+    if (raw.remainingQty < reqQty) {
+      throw new HttpError(
+        409,
+        "INSUFFICIENT_STOCK",
+        `Faqat ${raw.remainingQty} ta porsiya qolgan.`
+      );
+    }
 
-    const raw = this.batches.find((b) => b.id === enriched.id)!;
+    const enriched = this.getEnrichedBatches().find((b) => b.id === raw.id)!;
+    const qty = reqQty;
+
     raw.remainingQty -= qty;
     if (raw.remainingQty === 0) raw.status = "sold_out";
 
@@ -869,11 +1056,11 @@ class LiveCampusStore {
     const subtotal = enriched.currentPrice * qty;
     const ecoDiscountUsd = ecoBonus ? Math.round(subtotal * 0.05 * 100) / 100 : 0;
     const activeCourier = this.couriers.find((c) => c.isOnline && isAccountUnlocked(c.suspendedUntil, c.unpaidDebtUsd).unlocked);
-    const econ = calculateBatchCourierEconomics(2, subtotal);
-    const deliveryFeeUsd = mode === "student_delivery" ? econ.buyerDeliveryFeePerOrder : 0;
+    const deliveryFeeUsd = mode === "student_delivery" ? STUDENT_DELIVERY_FEE_USD : 0;
     const totalPaidUsd = Math.round((subtotal - ecoDiscountUsd + deliveryFeeUsd) * 100) / 100;
-    const pin = String(1000 + Math.floor(Math.random() * 9000));
+    const pin = String(crypto.randomInt(1000, 10000));
     const codeNum = 100 + this.orders.length + 1;
+    const qrToken = crypto.randomBytes(4).toString("hex").toUpperCase();
 
     const sourceChannel: "web" | "voice_ai" = params.sourceChannel === "voice_ai" ? "voice_ai" : "web";
     const allowedMethods: PaymentMethod[] = ["card_p2p", "payme", "click", "demo_escrow"];
@@ -892,7 +1079,7 @@ class LiveCampusStore {
     const cancelDeadlineIso = new Date(createdMs + ORDER_CANCEL_WINDOW_MS).toISOString();
 
     const order: OrderRecord = {
-      id: `ord-${createdMs}`,
+      id: `ord-${createdMs}-${crypto.randomBytes(2).toString("hex")}`,
       orderCode: `SF-${codeNum}`,
       batchId: enriched.id,
       batchTitle: enriched.title,
@@ -900,6 +1087,7 @@ class LiveCampusStore {
       restaurantName: enriched.restaurantName,
       studentName: params.studentName ?? "Verified Student",
       studentDorm: params.studentDorm ?? "Dorm #3, Room 210",
+      studentAuthUserId: params.studentAuthUserId ?? null,
       quantity: qty,
       fulfillmentMode: mode,
       bringOwnContainer: Boolean(ecoBonus),
@@ -907,13 +1095,15 @@ class LiveCampusStore {
       ecoDiscountUsd,
       deliveryFeeUsd,
       totalPaidUsd,
-      pickupQrCode: `QR-${codeNum}-${pin.slice(0, 2)}`,
+      pickupQrCode: `QR-${codeNum}-${qrToken}`,
       deliveryPin: pin,
       courierId: mode === "student_delivery" && activeCourier ? activeCourier.id : null,
       courierName: mode === "student_delivery" && activeCourier ? activeCourier.name : null,
       status: mode === "student_delivery" ? (activeCourier ? "courier_assigned" : "batched_for_courier") : "reserved",
       escrowStatus: "held",
       pinIssueFlagged: false,
+      pinAttempts: 0,
+      pinLockedUntil: null,
       sourceChannel,
       paymentMethod,
       paymentRef,
@@ -965,10 +1155,19 @@ class LiveCampusStore {
     return order;
   }
 
-  cancelOrder(orderId: string) {
+  cancelOrder(orderId: string, actor?: AuthActor) {
     const order = this.orders.find((o) => o.id === orderId || o.orderCode === orderId);
     if (!order) {
       throw new HttpError(404, "ORDER_NOT_FOUND", "Buyurtma topilmadi.");
+    }
+    if (actor && actor.role !== "admin") {
+      if (!order.studentAuthUserId || order.studentAuthUserId !== actor.authUserId) {
+        throw new HttpError(
+          403,
+          "FORBIDDEN_ORDER_ACCESS",
+          "Faqat o'z buyurtmangizni bekor qilishingiz mumkin."
+        );
+      }
     }
     if (order.status === "cancelled") {
       throw new HttpError(409, "ALREADY_CANCELLED", "Bu buyurtma allaqachon bekor qilingan.");
@@ -1030,31 +1229,100 @@ class LiveCampusStore {
     return order;
   }
 
-  confirmPickupQr(orderId: string) {
-    const order = this.orders.find((o) => o.id === orderId || o.orderCode === orderId);
-    if (!order) throw new Error("Order not found");
-    if (order.status === "cancelled") {
-      throw new HttpError(409, "ORDER_CANCELLED", "Cancelled order cannot be picked up or delivered.");
+  confirmPickupQr(orderId: string, qrCode: string) {
+    const cleanQr = String(qrCode ?? "").trim().toUpperCase();
+    if (!cleanQr) {
+      throw new HttpError(400, "QR_REQUIRED", "Pickup QR kodi kiritilishi shart.");
     }
+    const order = this.orders.find((o) => o.id === orderId || o.orderCode === orderId);
+    if (!order) {
+      throw new HttpError(404, "ORDER_NOT_FOUND", "Order not found");
+    }
+    if (order.status === "picked_up") {
+      throw new HttpError(409, "ALREADY_PICKED_UP", "Bu buyurtma allaqachon olib ketilgan.");
+    }
+    if (
+      order.status === "cancelled" ||
+      order.status === "delivered" ||
+      order.status === "refunded" ||
+      order.status === "disputed"
+    ) {
+      throw new HttpError(
+        409,
+        "INVALID_ORDER_STATUS",
+        "Ushbu holatdagi buyurtmani olib ketib bo'lmaydi."
+      );
+    }
+
+    const expectedQr = order.pickupQrCode.trim().toUpperCase();
+    const hA = crypto.createHash("sha256").update(cleanQr, "utf8").digest();
+    const hB = crypto.createHash("sha256").update(expectedQr, "utf8").digest();
+    if (!crypto.timingSafeEqual(hA, hB)) {
+      throw new HttpError(403, "INVALID_QR_CODE", "Pickup QR kodi noto'g'ri.");
+    }
+
     order.status = "picked_up";
     order.pickedUpAt = new Date().toISOString();
-    this.addAudit("HANDSHAKE_1_PICKUP_QR", "order", order.id, `Courier verified pickup QR ${order.pickupQrCode} at ${order.restaurantName}.`);
+    this.addAudit("HANDSHAKE_1_PICKUP_QR", "order", order.id, `Courier verified pickup QR at ${order.restaurantName}.`);
     return order;
   }
 
   verifyDeliveryPin(orderId: string, pin: string) {
     const order = this.orders.find((o) => o.id === orderId || o.orderCode === orderId);
-    if (!order) throw new Error("Order not found");
+    if (!order) {
+      throw new HttpError(404, "ORDER_NOT_FOUND", "Order not found");
+    }
     if (order.status === "cancelled") {
-      throw new HttpError(409, "ORDER_CANCELLED", "Cancelled order cannot be picked up or delivered.");
+      throw new HttpError(409, "ORDER_CANCELLED", "Cancelled order cannot be delivered.");
     }
     if (order.status === "delivered") {
-      throw new Error("Order is already delivered.");
+      throw new HttpError(409, "ALREADY_DELIVERED", "Order is already delivered.");
     }
-    if (order.deliveryPin !== pin.trim()) {
-      throw new Error("Invalid 4-digit Delivery PIN. Golden Rule: never hand over without matching PIN.");
+    if (order.status !== "picked_up") {
+      throw new HttpError(
+        409,
+        "PICKUP_REQUIRED",
+        "Buyurtma avval Pickup QR kodi bilan olib ketilishi shart."
+      );
     }
 
+    const nowMs = Date.now();
+    if (order.pinLockedUntil && nowMs < new Date(order.pinLockedUntil).getTime()) {
+      throw new HttpError(
+        429,
+        "PIN_LOCKED",
+        "PIN 5 marta xato kiritildi — 15 daqiqadan keyin urinib ko'ring."
+      );
+    }
+
+    const provided = String(pin ?? "").trim();
+    const hA = crypto.createHash("sha256").update(provided, "utf8").digest();
+    const hB = crypto.createHash("sha256").update(order.deliveryPin.trim(), "utf8").digest();
+    if (!provided || !crypto.timingSafeEqual(hA, hB)) {
+      order.pinAttempts = (order.pinAttempts ?? 0) + 1;
+      if (order.pinAttempts >= 5) {
+        order.pinLockedUntil = new Date(nowMs + 15 * 60_000).toISOString();
+        this.addAudit(
+          "PIN_BRUTE_FORCE_LOCKED",
+          "order",
+          order.id,
+          `${order.orderCode} locked for 15 minutes after 5 invalid PIN attempts.`
+        );
+        throw new HttpError(
+          429,
+          "PIN_LOCKED",
+          "PIN 5 marta xato kiritildi — buyurtma 15 daqiqaga bloklandi."
+        );
+      }
+      throw new HttpError(
+        400,
+        "INVALID_PIN",
+        `Noto'g'ri PIN kodi (${order.pinAttempts}/5 urinish). Taomni topshirmang.`
+      );
+    }
+
+    order.pinAttempts = 0;
+    order.pinLockedUntil = null;
     order.status = "delivered";
     order.escrowStatus = "released";
     order.deliveredAt = new Date().toISOString();
